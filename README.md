@@ -25,6 +25,8 @@ Paste a link (YouTube, Spotify, SoundCloud, Bandcamp…) or `Artist - Title`, an
    - Traktor: NML with FlexiGrid markers + cues
    - Engine DJ: grid and cues written into its database
 
+Double-click `djtool.bat` for the app, or use it from the command line.
+
 It also works on music you already have (`analyze`), and can re-check files (`check`).
 
 ## Install (Windows)
@@ -32,15 +34,26 @@ It also works on music you already have (`analyze`), and can re-check files (`ch
 The analysis tools (Essentia, All-In-One) only install cleanly on Linux, so the tool runs inside **WSL** (Ubuntu on Windows). You still use it from Windows.
 
 1. Double-click **`Setup.bat`**. If Ubuntu isn't installed yet, it installs it. Restart if asked, open "Ubuntu" from the Start menu once to create a user, then run `Setup.bat` again.
-2. Open **`config.yaml`** and fill in:
+2. Double-click **`djtool.bat`**, open Settings (top right) and fill in the following. The same settings are in `config.yaml`:
    - `soulseek.username` / `password`
    - `music_dir`: where finished tracks go
    - optional (free) keys: AcoustID, Last.fm, Discogs. These enable identity checks, database genres and cover art lookups.
-3. Run `djtool.bat doctor` to see what's working.
+3. The end of the Settings page (or `djtool.bat doctor`) shows what's working.
 
 Setup is safe to run again. Doing so updates everything.
 
-## Use
+## The app
+
+Double-click **`djtool.bat`**. Paste one or more links (or drop one in), or add files and folders you already have.
+
+- The waveform runs across the window. Drag the **glass lens** to move through the track; it magnifies the beats and bar numbers under the playhead.
+- The whole window takes the color of the track's **key**, and the waveform changes color where the key changes.
+- Click a section to jump there. **Mixes with this** shows only tracks with a matching key and a tempo within 6%.
+- Keys: `Space` play, `←` `→` sections, `D` next drop, `↑` `↓` tracks, `/` search.
+
+The app runs only on your PC (`localhost:8765`) and stops by itself when you close the window. The glass effect needs Edge or Chrome; other browsers show plain frosted glass. All its words are in `djtool/ui/static/text.js`.
+
+## Command line
 
 ```bat
 djtool.bat get "https://www.youtube.com/watch?v=..."
@@ -52,8 +65,6 @@ djtool.bat show --drops-only                  :: every analyzed track that has d
 djtool.bat check "D:\Music\track.flac" --link "https://youtu.be/..."
 djtool.bat export -t rekordbox traktor       :: rebuild library files
 ```
-
-Double-clicking `djtool.bat` lets you paste links one at a time.
 
 ## Getting it into each DJ program
 
@@ -110,6 +121,7 @@ It's **accepted with a warning** if nothing could confirm the identity, for exam
 | Database tags | [MusicBrainz](https://musicbrainz.org), [Last.fm](https://www.last.fm/api), [Discogs](https://www.discogs.com/developers) |
 | Cover art | link artwork, [Cover Art Archive](https://coverartarchive.org), iTunes Search, Deezer |
 | Tags | [mutagen](https://github.com/quodlibet/mutagen) |
+| App font | [Mona Sans](https://github.com/github/mona-sans) (SIL Open Font License) |
 | Rekordbox XML | [pyrekordbox](https://github.com/dylanljones/pyrekordbox) |
 
 The project's own code covers what no library does:
@@ -118,6 +130,7 @@ The project's own code covers what no library does:
 - result ranking
 - the Serato tag encoder (FLAC/M4A too)
 - the Traktor NML writer
+- the app window
 - the Engine DJ beatgrid/cue blobs
 
 The Engine blobs follow [libdjinterop](https://github.com/xsco/libdjinterop) and the Serato formats follow [serato-tags](https://github.com/Holzhaus/serato-tags).

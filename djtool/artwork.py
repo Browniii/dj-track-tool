@@ -95,6 +95,32 @@ def has_art(path: Path) -> bool:
     return "covr" in tags or "METADATA_BLOCK_PICTURE" in tags
 
 
+def embedded(path: Path) -> tuple[bytes, str] | None:
+    """(image bytes, mime) of the artwork inside a file."""
+    import base64
+
+    import mutagen
+    from mutagen.flac import Picture
+    f = mutagen.File(str(path))
+    if f is None:
+        return None
+    if getattr(f, "pictures", None):
+        return f.pictures[0].data, f.pictures[0].mime or "image/jpeg"
+    tags = getattr(f, "tags", None)
+    if not tags:
+        return None
+    if hasattr(tags, "getall"):
+        pics = tags.getall("APIC")
+        return (pics[0].data, pics[0].mime or "image/jpeg") if pics else None
+    if tags.get("covr"):
+        data = bytes(tags["covr"][0])
+        return data, "image/png" if data.startswith(b"\x89PNG") else "image/jpeg"
+    if tags.get("metadata_block_picture"):
+        pic = Picture(base64.b64decode(tags["metadata_block_picture"][0]))
+        return pic.data, pic.mime or "image/jpeg"
+    return None
+
+
 def embed(a: Analysis, cfg) -> None:
     path = Path(a.path)
     if not cfg["tags"].get("cover_art", True):

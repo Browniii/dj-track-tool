@@ -8,6 +8,7 @@ import os
 import re
 import shutil
 import subprocess
+import time
 from pathlib import Path
 from typing import Sequence
 
@@ -16,6 +17,33 @@ log = logging.getLogger("djtool")
 
 class ToolMissing(RuntimeError):
     """An external program the step needs is not installed."""
+
+
+class Cancelled(BaseException):
+    """The user stopped the job. Not an Exception, so "log it and go on" handlers let it through."""
+
+
+_progress_listener = None
+_cancel_check = None
+
+
+def on_progress(listener, cancelled=None) -> None:
+    """Set (or clear, with None) the function that hears about each step.
+    `cancelled` is asked now and then whether to stop; a running program is then ended."""
+    global _progress_listener, _cancel_check
+    _progress_listener, _cancel_check = listener, cancelled
+
+
+def check_cancelled() -> None:
+    if _cancel_check and _cancel_check():
+        raise Cancelled()
+
+
+def progress(stage: str, detail: str = "") -> None:
+    """Say which step is starting: link, search, download, verify, beats, key..."""
+    check_cancelled()
+    if _progress_listener:
+        _progress_listener(stage, detail)
 
 
 def which(name: str, configured: str | None = None) -> str | None:
@@ -38,8 +66,24 @@ def run(cmd: Sequence[str], timeout: int | None = None, check: bool = True,
         cwd: str | Path | None = None) -> subprocess.CompletedProcess:
     """Run a command and capture text output."""
     log.debug("run: %s", " ".join(map(str, cmd)))
-    proc = subprocess.run(list(map(str, cmd)), capture_output=True, text=True,
-                          encoding="utf-8", errors="replace", timeout=timeout, cwd=cwd)
+    args = list(map(str, cmd))
+    p = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                         text=True, encoding="utf-8", errors="replace", cwd=cwd)
+    end = time.monotonic() + timeout if timeout else None
+    while True:                                  # wake up twice a second so a job can be stopped
+        try:
+            out, err = p.communicate(timeout=0.5)
+            break
+        except subprocess.TimeoutExpired:
+            if _cancel_check and _cancel_check():
+                p.kill()
+                p.communicate()
+                raise Cancelled() from None
+            if end and time.monotonic() > end:
+                p.kill()
+                p.communicate()
+                raise subprocess.TimeoutExpired(args, timeout) from None
+    proc = subprocess.CompletedProcess(args, p.returncode, out, err)
     if check and proc.returncode != 0:
         tail = (proc.stderr or proc.stdout or "").strip()[-2000:]
         raise RuntimeError(f"{Path(str(cmd[0])).name} failed ({proc.returncode}): {tail}")

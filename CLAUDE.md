@@ -4,20 +4,27 @@ Python tool for a DJ on Windows. Paste a link (YouTube/Spotify/SoundCloud/Bandca
 "Artist - Title" → find the best copy on Soulseek → verify it → analyze → write metadata for
 Serato, Rekordbox, Traktor and Engine DJ. See README.md for the user-facing description.
 
-## Status (handed over from a Claude chat, 2026-12-15)
-- All code written; 40 tests pass with ML libraries stubbed (`pytest tests`).
-- **Never run on this PC yet.** Setup.bat / setup/setup.sh have not been executed — expect
-  install problems (WSL, uv, NATTEN/allin1, essentia-tensorflow, Sockseek/fakeflac-go downloads).
-- **Not on GitHub yet.** The user wants a **public** repo named `dj-track-tool` on account
-  `Browniii`. This folder is not a git repo yet: `git init`, commit, create the repo
-  (e.g. `gh repo create Browniii/dj-track-tool --public --source . --push`).
+## Status (2026-12-15)
+- Published: https://github.com/Browniii/dj-track-tool (public). D: is exFAT, so git needs
+  `safe.directory` for this folder (set per command with GIT_CONFIG_* env vars, not globally).
+- The app (`djtool ui`, `djtool/ui/`) is built and tested on Windows with generated tracks.
+- Real Beat This! runs were right on tempo and drops. Essentia, allin1, Sockseek, fakeflac-go: **never run yet**.
+- WSL + Ubuntu are installed but need a **Windows restart** before they start.
 
 ## Next steps
-1. Publish to GitHub (above). Don't commit config.yaml (it holds the Soulseek password; it's gitignored).
-2. Run Setup.bat (installs Ubuntu in WSL if needed, then setup/setup.sh inside it), fix whatever breaks.
-3. `djtool.bat doctor`, then try `djtool.bat analyze` on a few real tracks and `djtool.bat show`.
+1. After the restart: run Setup.bat again (installs everything inside Ubuntu), fix whatever breaks.
+2. `djtool.bat doctor`, then `djtool.bat analyze` on a few real tracks and `djtool.bat` for the app.
+3. Check the app from WSL: localhost forwarding, Edge window, file pickers, Show in Explorer (`ui/desktop.py`).
 4. Check the exports actually import: Rekordbox XML, Traktor NML (FlexiGrid needs Traktor Pro 4),
    Serato tags, Engine m.db (back it up; Engine must be closed).
+
+## The app
+- `ui/server.py` stdlib HTTP server on 127.0.0.1; every /api call needs the page's token, files are only
+  reachable by track id. `ui/jobs.py` runs one job at a time through the same functions as the CLI;
+  `util.progress()` marks steps and is where a job can be stopped. `ui/settings.py` whitelists settings.
+- `static/`: no build step. `glass.js` (refraction via SVG displacement in backdrop-filter, Chromium only),
+  `field.js` (WebGL light), `wave.js` (waveform + lens), `text.js` (all wording), `app.js`.
+- The user asked for liquid glass: rounded and refractive. One accent color, taken from the track's key.
 
 ## Design decisions (keep these)
 - Runs inside WSL because Essentia (key/genre/mood) has no Windows build and allin1 needs NATTEN.

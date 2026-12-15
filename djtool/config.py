@@ -136,15 +136,18 @@ class Config(dict):
         return p
 
 
+def find() -> Path | None:
+    """The config file in use, or None when there isn't one yet."""
+    for c in (Path(os.environ.get("DJTOOL_CONFIG", "")), PROJECT_DIR / "config.yaml",
+              Path.home() / ".config" / "djtool" / "config.yaml"):
+        if c.is_file():
+            return c
+    return None
+
+
 def load(path: str | Path | None = None) -> Config:
-    candidates = [Path(path)] if path else [
-        Path(os.environ.get("DJTOOL_CONFIG", "")),
-        PROJECT_DIR / "config.yaml",
-        Path.home() / ".config" / "djtool" / "config.yaml",
-    ]
+    c = Path(path) if path else find()
     data: dict = {}
-    for c in candidates:
-        if c and c.is_file():
-            data = yaml.safe_load(c.read_text(encoding="utf-8")) or {}
-            break
+    if c and c.is_file():
+        data = yaml.safe_load(c.read_text(encoding="utf-8")) or {}
     return Config(_merge(DEFAULTS, data))

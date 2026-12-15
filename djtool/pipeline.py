@@ -10,7 +10,7 @@ from .analysis import analyze
 from .metadata import split_mix
 from .models import Reference
 from .resolve import download_reference_audio, resolve
-from .util import log, safe_name, to_local_path, write_json
+from .util import log, progress, safe_name, to_local_path, write_json
 from .verify import verify
 
 
@@ -31,6 +31,7 @@ def _final_path(src: Path, ref: Reference, cfg) -> Path:
 
 def get(query: str, cfg) -> Path | None:
     log.info("=== %s", query)
+    progress("link")
     ref = resolve(query, cfg)
     log.info("Looking for: %s - %s%s", ref.artist or "?", ref.title,
              f" ({int(ref.duration // 60)}:{int(ref.duration % 60):02d})" if ref.duration else "")
@@ -38,6 +39,7 @@ def get(query: str, cfg) -> Path | None:
     work = Path(tempfile.mkdtemp(prefix="get-", dir=cfg.library))
     try:
         ref_audio = download_reference_audio(ref, work / "ref", cfg) if ref.audio_url else None
+        progress("search", f"{ref.artist} - {ref.title}" if ref.artist else ref.title)
         cands = soulseek.search(ref, cfg)
         for c in cands:
             log.info("  candidate %.0f: %s %s", c.score, c.describe(), f"({', '.join(c.reasons)})" if c.reasons else "")
@@ -46,11 +48,13 @@ def get(query: str, cfg) -> Path | None:
         attempts = [(c, None) for c in cands] or [(None, None)]
         for cand, _ in attempts:
             tried += 1
+            progress("download", cand.describe() if cand else "")
             f = soulseek.download(cand, cfg, work) if cand else soulseek.download_best_effort(ref, cfg, work)
             if not f:
                 log.info("  download failed, trying next")
                 continue
             log.info("Checking %s", f.name)
+            progress("verify", f.name)
             allow_ext = bool(cfg["soulseek"].get("prefer_extended")) and (
                 "extended" in f.name.lower() or "club" in f.name.lower() or "original mix" in f.name.lower())
             rep = verify(f, ref, cfg, ref_audio, allow_extended=allow_ext)

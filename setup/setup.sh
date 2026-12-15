@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Installs everything inside WSL (Ubuntu). Safe to run again to update.
 # Called by Setup.bat on Windows, or run directly: bash setup/setup.sh
+#   --system  only the apt packages (Setup.bat runs this as root: no password prompt)
+#   --user    everything else
 set -uo pipefail
 
 PROJECT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -13,9 +15,26 @@ export PATH="$BIN:$HOME/.local/bin:$PATH"
 step() { printf '\n\033[1;36m== %s\033[0m\n' "$*"; }
 warn() { printf '\033[1;33m!! %s\033[0m\n' "$*"; }
 
-step "System packages (ffmpeg, Chromaprint fpcalc, build tools)"
-sudo apt-get update -y && sudo apt-get install -y ffmpeg libchromaprint-tools curl unzip git build-essential jq \
-  || warn "apt install failed - fix the error above and run setup again"
+SYSTEM=1; USER_PART=1
+case "${1:-}" in
+  --system) USER_PART=0 ;;
+  --user) SYSTEM=0 ;;
+esac
+
+if [ "$SYSTEM" = 1 ]; then
+  step "System packages (ffmpeg, Chromaprint fpcalc, build tools)"
+  SUDO=""; [ "$(id -u)" = 0 ] || SUDO="sudo"
+  export DEBIAN_FRONTEND=noninteractive
+  { $SUDO apt-get update -y && $SUDO apt-get install -y ffmpeg libchromaprint-tools curl unzip git build-essential jq; } \
+    || warn "apt install failed - fix the error above and run setup again"
+fi
+if [ "$SYSTEM" = 1 ] && [ "$USER_PART" = 0 ] && [ "$(id -u)" = 0 ] && ! getent passwd 1000 >/dev/null; then
+  # fresh Ubuntu without a user yet: make one, so the tool doesn't have to run as root
+  step "Linux user"
+  useradd -m -u 1000 -s /bin/bash dj
+  grep -qs '^\[user\]' /etc/wsl.conf || printf '\n[user]\ndefault=dj\n' >> /etc/wsl.conf
+fi
+[ "$USER_PART" = 1 ] || exit 0
 
 step "uv (Python installer)"
 if ! command -v uv >/dev/null; then
@@ -86,4 +105,4 @@ step "Genre/mood models"
 step "Check"
 "$VENV/bin/python" -m djtool doctor
 echo
-echo "Done. Edit config.yaml, then use djtool.bat (Windows) or ./run.sh (WSL)."
+echo "Done. Double-click djtool.bat (Windows) to open the app or ./run.sh (WSL)."

@@ -1,4 +1,4 @@
-"""Command line: djtool get | analyze | show | check | export | models | doctor"""
+"""Command line: djtool get | analyze | show | check | export | models | doctor | ui"""
 from __future__ import annotations
 
 import argparse
@@ -12,7 +12,7 @@ from . import __version__
 from . import backends as B
 from . import config as C
 from .analysis import all_stored, analyze, load_stored
-from .util import iter_audio, log, to_local_path, to_windows_path, which
+from .util import iter_audio, log, progress, to_local_path, to_windows_path
 
 TARGETS = ("tags", "serato", "rekordbox", "traktor", "engine")
 
@@ -37,6 +37,7 @@ def export(analyses, cfg, targets) -> None:
     if not analyses:
         log.info("Nothing to export.")
         return
+    progress("export")
     for a in analyses:
         if "tags" in targets:
             try:
@@ -147,34 +148,18 @@ def cmd_models(args, cfg):
 
 
 def cmd_doctor(args, cfg):
-    def row(name, ok, note=""):
-        log.info("  %-28s %s %s", name, "OK " if ok else "-- ", note)
+    from .doctor import checkup
     log.info("DJ Track Tool %s", __version__)
-    log.info("Programs:")
-    for exe, key in (("ffmpeg", "ffmpeg"), ("ffprobe", "ffprobe"), ("fpcalc", "fpcalc"),
-                     ("fakeflac-go", "fakeflac"), ("yt-dlp", "yt_dlp"), ("spotdl", "spotdl"),
-                     ("allin1", "allin1")):
-        p = which(exe, cfg["tools"].get(key))
-        row(exe, bool(p), p or "")
-    p = which("sockseek", cfg["soulseek"].get("sockseek_path") or None)
-    row("sockseek", bool(p), p or "")
-    log.info("Python libraries:")
-    for mod in ("beat_this", "essentia", "mutagen", "pyrekordbox", "acoustid", "rapidfuzz"):
-        try:
-            __import__(mod)
-            row(mod, True)
-        except Exception as e:  # noqa: BLE001
-            row(mod, False, type(e).__name__)
-    have = (B.models_dir(cfg) / f"{B.EFFNET}.pb").exists()
-    row("genre/mood models", have, "" if have else "run: djtool models")
-    log.info("Settings:")
-    s, d = cfg["soulseek"], cfg["databases"]
-    row("soulseek login", bool(s["username"] and s["password"]))
-    row("music_dir", bool(cfg["music_dir"]), cfg["music_dir"])
-    for k in ("acoustid_key", "lastfm_key", "discogs_token"):
-        row(k, bool(d.get(k)), "" if d.get(k) else "(optional)")
-    row("engine_library", bool(cfg["export"].get("engine_library")), "(only for Engine DJ)")
+    for group in checkup(cfg):
+        log.info("%s:", group["title"])
+        for r in group["rows"]:
+            log.info("  %-28s %s %s", r["name"], "OK " if r["ok"] else "-- ", r["note"])
     log.info("Exports go to: %s", to_windows_path(cfg.path("rekordbox_xml", "export").parent))
+
+
+def cmd_ui(args, cfg):
+    from .ui.server import serve
+    serve(args.config, port=args.port, open_window=not args.no_open, keep_running=args.keep_running)
 
 
 def main(argv=None):
@@ -222,6 +207,12 @@ def main(argv=None):
 
     d = sub.add_parser("doctor", help="show which tools and settings are working")
     d.set_defaults(func=cmd_doctor)
+
+    u = sub.add_parser("ui", help="open the app window")
+    u.add_argument("--port", type=int, default=8765)
+    u.add_argument("--no-open", action="store_true", help="only start the server, don't open a window")
+    u.add_argument("--keep-running", action="store_true", help="don't stop when the window is closed")
+    u.set_defaults(func=cmd_ui)
 
     args = ap.parse_args(argv)
     cfg = C.load(args.config)

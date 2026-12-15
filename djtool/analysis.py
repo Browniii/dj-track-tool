@@ -14,7 +14,7 @@ from . import keys as K
 from .models import Analysis, KeyRegion, Section
 from .probe import probe, to_wav
 from .tempo import build_grid
-from .util import file_id, log, read_json, write_json
+from .util import file_id, log, progress, read_json, write_json
 
 LABELS = {"intro": "Intro", "outro": "Outro", "break": "Break", "bridge": "Bridge",
           "inst": "Inst", "solo": "Solo", "verse": "Verse", "chorus": "Chorus"}
@@ -157,9 +157,11 @@ def analyze(path: Path, cfg, identity: dict | None = None, artist: str = "", tit
         allin = None
         if a["sections"] == "allin1" or a["beats"] == "allin1" or not B.has_beat_this():
             log.info("  sections: All-In-One")
+            progress("sections")
             allin = B.run_allin1(path, cfg, wav)
         if a["beats"] == "beat_this" and B.has_beat_this():
             log.info("  beats: Beat This!")
+            progress("beats")
             beats, downbeats = B.beats_beat_this(wav, cfg)
             res.backends["beats"] = "beat_this"
         elif allin:
@@ -200,6 +202,7 @@ def analyze(path: Path, cfg, identity: dict | None = None, artist: str = "", tit
 
         # keys
         if B.has_essentia():
+            progress("key")
             audio = B.load_mono(wav, 44100)
             res.key, res.key_strength = B.key_of(audio, a["key_profile"])
             for s in res.sections:
@@ -214,6 +217,7 @@ def analyze(path: Path, cfg, identity: dict | None = None, artist: str = "", tit
                      f"  changes: {ks}" if len(res.key_regions) > 1 else "")
 
             # genre / mood models
+            progress("genre")
             try:
                 res.styles_ml, res.moods_ml = B.ml_tags(wav, cfg)
                 if res.styles_ml:
@@ -226,6 +230,7 @@ def analyze(path: Path, cfg, identity: dict | None = None, artist: str = "", tit
         shutil.rmtree(work, ignore_errors=True)
 
     # volume
+    progress("loudness")
     try:
         res.loudness = loudness.measure(path, cfg)
         log.info("  loudness: %.1f LUFS, peak %.1f dBTP", res.loudness["lufs"], res.loudness["true_peak_db"])
@@ -237,6 +242,7 @@ def analyze(path: Path, cfg, identity: dict | None = None, artist: str = "", tit
     log.info("  energy: %s", res.energy_level)
 
     # database tags
+    progress("metadata")
     ident = res.identity
     try:
         res.db_tags = dbtags.collect(cfg, res.artist, res.title,

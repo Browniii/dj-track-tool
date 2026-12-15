@@ -1,6 +1,7 @@
 # Main environment (setup.sh installs these with PyTorch's CPU index)
 numpy
 pyyaml
+ruamel.yaml          # settings page: edits config.yaml and keeps its comments
 requests
 rapidfuzz            # fuzzy title matching
 mutagen              # reading/writing tags

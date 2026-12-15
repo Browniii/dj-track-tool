@@ -1,4 +1,5 @@
 """Tests for the parts this project implements itself (no network, no ML)."""
+import os
 import struct
 import sys
 from pathlib import Path
@@ -179,6 +180,7 @@ def test_traktor_location():
     assert _primary_key(r"D:\Music\DJ\Artist - Song.flac") == "D:/:Music/:DJ/:Artist - Song.flac"
 
 
+@pytest.mark.skipif(os.name == "nt", reason="WSL paths only exist on Linux")
 def test_windows_path_conversion():
     from djtool.util import to_local_path, to_windows_path
     assert to_windows_path("/mnt/d/Music/a b.mp3") == r"D:\Music\a b.mp3"
