@@ -1,0 +1,241 @@
+"""Soulseek search + download through Sockseek (formerly sldl / slsk-batchdl).
+
+Flow:
+  1. `sockseek "<artist=..,title=..,length=..>" --print json-all` lists every
+     result Sockseek found, already sorted by its own ranking.
+  2. We re-rank with DJ-specific rules (lossless first, right version, length).
+  3. Candidates are downloaded one at a time as slsk:// links, so the caller can
+     verify each file and move on to the next one if it fails.
+If Sockseek's JSON can't be read, we fall back to letting Sockseek download its
+own top pick with our format preferences.
+"""
+from __future__ import annotations
+
+import json
+import re
+import shutil
+import tempfile
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from rapidfuzz import fuzz
+
+from .models import Reference
+from .util import AUDIO_EXTS, log, require, run
+
+LOSSLESS_EXT = {"flac", "wav", "aiff", "aif", "alac"}
+VERSION_WORDS = ["radio edit", "club mix", "a cappella", "sped up", "remix", "edit", "radio", "live", "acapella", "a cappella", "instrumental",
+                 "bootleg", "cover", "karaoke", "sped up", "slowed", "nightcore", "mashup",
+                 "vip", "rework", "dub", "clean", "dirty", "intro", "extended"]
+
+
+@dataclass
+class Candidate:
+    username: str
+    filename: str                 # full Soulseek path (backslashes)
+    size: int = 0
+    bitrate: int = 0
+    length: float = 0.0
+    sample_rate: int = 0
+    raw: dict = field(default_factory=dict)
+    score: float = 0.0
+    reasons: list[str] = field(default_factory=list)
+
+    @property
+    def ext(self) -> str:
+        return Path(self.filename.replace("\\", "/")).suffix.lower().lstrip(".")
+
+    @property
+    def basename(self) -> str:
+        return Path(self.filename.replace("\\", "/")).stem
+
+    @property
+    def link(self) -> str:
+        return f"slsk://{self.username}/{self.filename.replace(chr(92), '/')}"
+
+    def describe(self) -> str:
+        q = self.ext.upper() + (f" {self.bitrate}kbps" if self.bitrate and self.ext not in LOSSLESS_EXT else "")
+        ln = f" {int(self.length // 60)}:{int(self.length % 60):02d}" if self.length else ""
+        return f"{self.basename} [{q}{ln}] from {self.username}"
+
+
+def _sockseek(cfg) -> str:
+    return require("sockseek", cfg["soulseek"].get("sockseek_path") or None)
+
+
+def _auth(cfg) -> list[str]:
+    s = cfg["soulseek"]
+    if not s.get("username") or not s.get("password"):
+        raise RuntimeError("Add your Soulseek username and password to config.yaml (soulseek section).")
+    return ["--user", s["username"], "--pass", s["password"]]
+
+
+def build_query(ref: Reference) -> str:
+    def clean(v: str) -> str:          # commas separate properties in Sockseek's syntax
+        return " ".join(v.replace(",", " ").split())
+    parts = []
+    if ref.artist:
+        parts.append(f"artist={clean(ref.artist)}")
+    parts.append(f"title={clean(ref.title or ref.query)}")
+    if ref.duration:
+        parts.append(f"length={int(round(ref.duration))}")
+    return ", ".join(parts)
+
+
+# ---------------------------------------------------------------- parsing ---
+
+_KEYS = {
+    "user": ("username", "user", "peer"),
+    "file": ("filename", "fullpath", "path", "file", "name"),
+    "size": ("size", "filesize"),
+    "bitrate": ("bitrate", "br"),
+    "length": ("length", "duration", "seconds"),
+    "sr": ("samplerate", "sample_rate", "sr"),
+}
+
+
+def _get(d: dict, kind: str):
+    low = {k.lower(): v for k, v in d.items()}
+    for k in _KEYS[kind]:
+        if k in low and low[k] not in (None, ""):
+            return low[k]
+    return None
+
+
+def parse_candidates(text: str) -> list[Candidate]:
+    """Read Sockseek's JSON output without depending on its exact layout."""
+    docs = []
+    for chunk in [text] + text.splitlines():
+        chunk = chunk.strip()
+        if chunk[:1] in "[{":
+            try:
+                docs.append(json.loads(chunk))
+                if chunk is text:
+                    break
+            except json.JSONDecodeError:
+                continue
+    found: list[Candidate] = []
+    seen = set()
+
+    def walk(node, user=None):
+        if isinstance(node, list):
+            for x in node:
+                walk(x, user)
+            return
+        if not isinstance(node, dict):
+            return
+        u = _get(node, "user") or user
+        f = _get(node, "file")
+        if u and isinstance(f, str) and Path(f.replace("\\", "/")).suffix.lower() in AUDIO_EXTS:
+            key = (u, f)
+            if key not in seen:
+                seen.add(key)
+                found.append(Candidate(
+                    username=str(u), filename=f,
+                    size=int(_get(node, "size") or 0),
+                    bitrate=int(_get(node, "bitrate") or 0),
+                    length=float(_get(node, "length") or 0),
+                    sample_rate=int(_get(node, "sr") or 0), raw=node))
+        for v in node.values():
+            if isinstance(v, (list, dict)):
+                walk(v, u)
+
+    for d in docs:
+        walk(d)
+    return found
+
+
+# ---------------------------------------------------------------- ranking ---
+
+def rank(cands: list[Candidate], ref: Reference, cfg) -> list[Candidate]:
+    s = cfg["soulseek"]
+    prefs = [f.lower() for f in s["preferred_formats"]]
+    want = f"{ref.artist} {ref.title}".lower()
+    ref_words = want
+    for c in cands:
+        score, why = 0.0, []
+        # quality
+        if c.ext in LOSSLESS_EXT:
+            score += 40
+            why.append("lossless")
+        elif c.bitrate >= s["min_bitrate"]:
+            score += 25
+        elif c.bitrate:
+            score += max(0, c.bitrate - 128) / 12
+            why.append(f"low bitrate {c.bitrate}")
+        if c.ext in prefs:
+            score += (len(prefs) - prefs.index(c.ext)) * 2
+        # name match
+        name = re.sub(r"^\d+[\s._-]+", "", c.basename.lower())
+        sim = fuzz.token_set_ratio(want, name) if want.strip() else 50
+        score += sim * 0.4
+        # version words that the reference didn't ask for
+        name_full = c.filename.lower()
+        rest = Path(name_full.replace("\\", "/")).name      # only judge the file name, not folders
+        for w in VERSION_WORDS:                            # longest phrases first, each counted once
+            if re.search(rf"\b{re.escape(w)}\b", rest) and w not in ref_words:
+                rest = re.sub(rf"\b{re.escape(w)}\b", " ", rest)
+                if w in ("extended", "club mix") and s.get("prefer_extended"):
+                    score += 8
+                    why.append("extended")
+                else:
+                    score -= 15
+                    why.append(f"'{w}' not requested")
+        if s.get("prefer_extended") and "original mix" in name_full:
+            score += 5
+        # length
+        if ref.duration and c.length:
+            diff = abs(c.length - ref.duration)
+            if diff > s["length_tolerance"] and not (s.get("prefer_extended") and "extended" in name_full
+                                                     and c.length > ref.duration):
+                score -= min(30, diff)
+                why.append(f"length off by {diff:.0f}s")
+        c.score, c.reasons = round(score, 1), why
+    return sorted(cands, key=lambda c: c.score, reverse=True)
+
+
+# ------------------------------------------------------------- operations ---
+
+def search(ref: Reference, cfg) -> list[Candidate]:
+    exe = _sockseek(cfg)
+    q = build_query(ref)
+    log.info("Searching Soulseek: %s", q)
+    proc = run([exe, q, *_auth(cfg), "--print", "json-all", "--no-write-index",
+                "--format", ",".join(cfg["soulseek"]["preferred_formats"] + ["m4a", "ogg"]),
+                "--length-tol", str(max(cfg["soulseek"]["length_tolerance"], 3) if not
+                                    cfg["soulseek"].get("prefer_extended") else 600)],
+               timeout=max(60, cfg["soulseek"]["search_timeout"] * 4), check=False)
+    cands = parse_candidates(proc.stdout)
+    if not cands:
+        log.warning("Couldn't read candidates from Sockseek (exit %s). Output tail: %s",
+                    proc.returncode, (proc.stderr or proc.stdout)[-400:])
+    return rank(cands, ref, cfg)[: cfg["soulseek"]["max_candidates"]]
+
+
+def _newest_audio(folder: Path) -> Path | None:
+    files = [p for p in folder.rglob("*") if p.suffix.lower() in AUDIO_EXTS and p.is_file()
+             and not p.name.endswith(".incomplete")]
+    return max(files, key=lambda p: p.stat().st_mtime) if files else None
+
+
+def download(cand: Candidate, cfg, dest: Path) -> Path | None:
+    exe = _sockseek(cfg)
+    tmp = Path(tempfile.mkdtemp(prefix="slsk-", dir=dest))
+    log.info("Downloading %s", cand.describe())
+    run([exe, cand.link, *_auth(cfg), "-o", str(tmp), "--no-write-index"], timeout=1800, check=False)
+    f = _newest_audio(tmp)
+    if not f:
+        shutil.rmtree(tmp, ignore_errors=True)
+    return f
+
+
+def download_best_effort(ref: Reference, cfg, dest: Path) -> Path | None:
+    """Fallback: let Sockseek choose and download with our preferences."""
+    exe = _sockseek(cfg)
+    s = cfg["soulseek"]
+    tmp = Path(tempfile.mkdtemp(prefix="slsk-", dir=dest))
+    run([exe, build_query(ref), *_auth(cfg), "-o", str(tmp), "--no-write-index",
+         "--pref-format", ",".join(s["preferred_formats"]),
+         "--pref-min-bitrate", str(s["min_bitrate"]),
+         "--length-tol", str(s["length_tolerance"])], timeout=1800, check=False)
+    return _newest_audio(tmp)

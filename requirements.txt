@@ -1,0 +1,12 @@
+# Main environment (setup.sh installs these with PyTorch's CPU index)
+numpy
+pyyaml
+requests
+rapidfuzz            # fuzzy title matching
+mutagen              # reading/writing tags
+pyacoustid           # AcoustID lookups (uses fpcalc)
+pyrekordbox          # Rekordbox XML
+essentia-tensorflow  # key, genre, mood (Linux/macOS only -> WSL on Windows)
+torch
+beat-this            # beat + downbeat tracking
+pytest

@@ -1,0 +1,58 @@
+# DJ Track Tool settings. Copy to config.yaml (setup does this for you).
+# Anything left out uses the default from djtool/config.py.
+# Windows paths (D:\Music\DJ) and WSL paths (/mnt/d/Music/DJ) both work.
+
+music_dir: 'D:\Music\DJ Track Tool'      # verified downloads are moved here
+file_name_format: "{artist} - {title}"
+
+soulseek:
+  username: ""
+  password: ""
+  preferred_formats: [flac, wav, aiff, mp3]
+  min_bitrate: 320
+  prefer_extended: true                  # extended/original mixes over radio edits
+  max_candidates: 8
+
+verify:
+  require_fingerprint_match: true        # reject files whose fingerprint says it's another song
+  min_reference_similarity: 0.70         # vs. the audio of the link you gave
+  min_spectrum_score: 95                 # fake-FLAC threshold (fakeflac-go)
+
+analysis:
+  sections: allin1                       # allin1 (verse/chorus/...) or phrases (16-bar blocks named by energy)
+  key_profile: edma                      # edma suits electronic music; temperley/krumhansl for pop/rock
+  round_bpm: true
+  bpm_range: [70, 180]
+
+energy:
+  high: 0.60                             # energy score at/above this = High
+  low: 0.35                              # below this = Low, in between = Medium
+  drop_min_bass_jump_db: 4.0             # lower = more drops found, higher = only big ones
+  rename_drops: true                     # name drop sections "Drop 1", "Drop 2"
+
+metadata:
+  enabled: true                          # clean titles, mix name, remixer, album, year, label, catalog, ISRC
+  rename_downloads: true                 # files from `get` -> "Artist - Title (Extended Mix).flac"
+  rename_files: false                    # set true to also rename files you analyze yourself
+  file_name_format: "{artist} - {title}"
+
+databases:                               # all free and optional, but recommended
+  acoustid_key: ""                       # https://acoustid.org/new-application
+  lastfm_key: ""                         # https://www.last.fm/api/account/create
+  discogs_token: ""                      # https://www.discogs.com/settings/developers
+
+tags:
+  key_notation: camelot                  # camelot (8A) | openkey (1m) | musical (Am)
+  comment_format: "{energy} | {keys} | {sections}"   # also: {drops} {bpm} {genres} {moods} {lufs}
+  grouping_format: "{energy} Energy"     # shows in the Grouping column
+  write_replaygain: true                 # volume levels (ReplayGain 2.0 + LUFS tags)
+  cover_art: true
+  replace_cover_art: false
+
+export:
+  targets: [tags, serato, rekordbox, traktor]   # add engine to update Engine DJ's database
+  cue_names: "{label} {key}"             # e.g. "Chorus 2 9A"
+  hot_cues: true
+  rekordbox_xml: 'D:\Music\DJ Track Tool\_exports\rekordbox.xml'
+  traktor_nml: 'D:\Music\DJ Track Tool\_exports\traktor.nml'
+  engine_library: ""                     # e.g. 'C:\Users\you\Music\Engine Library'

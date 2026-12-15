@@ -1,0 +1,143 @@
+"""Standard tags every DJ program reads, written with mutagen:
+
+  BPM, key, genre, mood, energy (ENERGY tag + Grouping), comment (energy, keys,
+  sections with drops), ReplayGain 2.0 volume tags, and cleaned metadata
+  (title with mix name, artist, album, year, label, remixer, catalog no., ISRC).
+
+Variable tempo and per-section keys can't be expressed in standard tags, so they
+go into the comment and the program-specific exporters; the grid and sections
+are also stored as compact JSON in custom tags.
+"""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import mutagen
+from mutagen.flac import FLAC
+from mutagen.id3 import (COMM, TALB, TBPM, TCON, TDRC, TIT1, TIT2, TKEY, TMOO, TPE1, TPE4, TPUB,
+                         TSRC, TXXX)
+from mutagen.mp4 import MP4, MP4FreeForm
+from mutagen.oggvorbis import OggVorbis
+
+from .. import keys as K
+from ..models import Analysis
+from . import comment_text, grouping_text
+
+ID3_EXTS = {".mp3", ".aiff", ".aif", ".wav"}
+
+
+def fields(a: Analysis, cfg) -> dict:
+    """Everything to write, as {name: value or list}. Empty values are skipped."""
+    t, m = cfg["tags"], a.meta or {}
+    bpm = round(a.bpm, t["bpm_decimals"]) if t["bpm_decimals"] else int(round(a.bpm))
+    f = {
+        "bpm": str(bpm),
+        "key": K.format_key(a.key, t["key_notation"]),
+        "genre": a.genres if t["write_genre"] else [],
+        "mood": a.moods if t["write_mood"] else [],
+        "comment": comment_text(a, cfg),
+        "grouping": grouping_text(a, cfg) if t.get("write_energy", True) else "",
+        "energy": a.energy_level if t.get("write_energy", True) else "",
+        "djtool_grid": json.dumps([[round(x.time, 4), round(x.bpm, 3)] for x in a.grid], separators=(",", ":")),
+        "djtool_sections": json.dumps([[s.start, s.label, K.to_camelot(s.key), round(s.energy, 2), int(s.is_drop)]
+                                       for s in a.sections], ensure_ascii=False, separators=(",", ":")),
+    }
+    if t.get("write_replaygain", True) and "rg_gain_db" in a.loudness:
+        f["replaygain_track_gain"] = f"{a.loudness['rg_gain_db']:+.2f} dB"
+        f["replaygain_track_peak"] = f"{a.loudness['rg_peak']:.6f}"
+        f["loudness_lufs"] = f"{a.loudness['lufs']:.1f}"
+    if cfg["metadata"]["enabled"] and m:
+        if cfg["metadata"].get("write_title_artist", True):
+            f["title"], f["artist"] = m.get("title", ""), m.get("artist", "")
+        for k in ("album", "date", "label", "remixer", "catalog", "isrc"):
+            f[k] = m.get(k, "")
+    return {k: v for k, v in f.items() if v not in ("", None, [])}
+
+
+def _id3_file(path: Path):
+    f = mutagen.File(str(path))
+    if f is None:
+        raise ValueError(f"Unsupported file: {path}")
+    if f.tags is None:
+        f.add_tags()
+    return f
+
+
+def _write_id3(path: Path, f: dict, overwrite: bool) -> None:
+    target = _id3_file(path)
+    tags = target.tags
+    frames = {"bpm": TBPM, "key": TKEY, "genre": TCON, "mood": TMOO, "grouping": TIT1, "title": TIT2,
+              "artist": TPE1, "album": TALB, "date": TDRC, "label": TPUB, "remixer": TPE4, "isrc": TSRC}
+    protect = {"bpm", "key", "genre"}
+    for name, cls in frames.items():
+        if name not in f:
+            continue
+        fid = cls.__name__
+        if name in protect and not overwrite and tags.getall(fid):
+            continue
+        tags.setall(fid, [cls(encoding=3, text=f[name])])
+    if "comment" in f:
+        tags.setall("COMM", [COMM(encoding=3, lang="eng", desc="", text=f["comment"])])
+    for name, desc in (("energy", "ENERGY"), ("catalog", "CATALOGNUMBER"),
+                       ("replaygain_track_gain", "REPLAYGAIN_TRACK_GAIN"),
+                       ("replaygain_track_peak", "REPLAYGAIN_TRACK_PEAK"),
+                       ("loudness_lufs", "LOUDNESS_LUFS"),
+                       ("djtool_grid", "DJTOOL_GRID"), ("djtool_sections", "DJTOOL_SECTIONS")):
+        if name in f:
+            tags.delall(f"TXXX:{desc}")
+            tags.add(TXXX(encoding=3, desc=desc, text=f[name]))
+    target.save()
+
+
+VORBIS = {"bpm": "BPM", "genre": "GENRE", "mood": "MOOD", "grouping": "GROUPING", "comment": "COMMENT",
+          "title": "TITLE", "artist": "ARTIST", "album": "ALBUM", "date": "DATE", "label": "LABEL",
+          "remixer": "REMIXER", "catalog": "CATALOGNUMBER", "isrc": "ISRC", "energy": "ENERGY",
+          "replaygain_track_gain": "REPLAYGAIN_TRACK_GAIN", "replaygain_track_peak": "REPLAYGAIN_TRACK_PEAK",
+          "loudness_lufs": "LOUDNESS_LUFS", "djtool_grid": "DJTOOL_GRID", "djtool_sections": "DJTOOL_SECTIONS"}
+
+MP4_STD = {"title": "\xa9nam", "artist": "\xa9ART", "album": "\xa9alb", "date": "\xa9day",
+           "genre": "\xa9gen", "comment": "\xa9cmt", "grouping": "\xa9grp"}
+MP4_FREE = {"key": "initialkey", "mood": "MOOD", "label": "LABEL", "remixer": "REMIXER",
+            "catalog": "CATALOGNUMBER", "isrc": "ISRC", "energy": "ENERGY",
+            "replaygain_track_gain": "replaygain_track_gain", "replaygain_track_peak": "replaygain_track_peak",
+            "loudness_lufs": "LOUDNESS_LUFS", "djtool_grid": "DJTOOL_GRID", "djtool_sections": "DJTOOL_SECTIONS"}
+
+
+def write(a: Analysis, cfg) -> None:
+    path = Path(a.path)
+    f = fields(a, cfg)
+    over = cfg["tags"]["overwrite_existing"]
+    if path.suffix.lower() in ID3_EXTS:
+        _write_id3(path, f, over)
+        return
+
+    mf = mutagen.File(str(path))
+    if isinstance(mf, (FLAC, OggVorbis)):
+        if mf.tags is None:
+            mf.add_tags()
+        for name, tag in VORBIS.items():
+            if name not in f or (name in ("bpm", "genre") and not over and tag in mf):
+                continue
+            mf[tag] = f[name] if isinstance(f[name], list) else [f[name]]
+        if "key" in f and (over or "INITIALKEY" not in mf):
+            mf["INITIALKEY"] = [f["key"]]
+            mf["KEY"] = [f["key"]]
+        mf.save()
+        return
+
+    if isinstance(mf, MP4):
+        if mf.tags is None:
+            mf.add_tags()
+        mf["tmpo"] = [int(round(a.bpm))]
+        for name, atom in MP4_STD.items():
+            if name in f:
+                mf[atom] = f[name] if isinstance(f[name], list) else [f[name]]
+        for name, key in MP4_FREE.items():
+            if name in f:
+                vals = f[name] if isinstance(f[name], list) else [f[name]]
+                mf[f"----:com.apple.iTunes:{key}"] = [MP4FreeForm(v.encode("utf-8")) for v in vals]
+        mf.save()
+        return
+
+    raise ValueError(f"Don't know how to tag {path.name}")

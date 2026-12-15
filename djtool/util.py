@@ -1,0 +1,122 @@
+"""Small helpers: running external tools, paths, logging."""
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+import os
+import re
+import shutil
+import subprocess
+from pathlib import Path
+from typing import Sequence
+
+log = logging.getLogger("djtool")
+
+
+class ToolMissing(RuntimeError):
+    """An external program the step needs is not installed."""
+
+
+def which(name: str, configured: str | None = None) -> str | None:
+    """Find an executable, preferring an explicit path from the config."""
+    if configured:
+        p = Path(os.path.expanduser(configured))
+        if p.exists():
+            return str(p)
+    return shutil.which(name)
+
+
+def require(name: str, configured: str | None = None) -> str:
+    exe = which(name, configured)
+    if not exe:
+        raise ToolMissing(f"'{name}' was not found. Run setup again or set its path in config.yaml.")
+    return exe
+
+
+def run(cmd: Sequence[str], timeout: int | None = None, check: bool = True,
+        cwd: str | Path | None = None) -> subprocess.CompletedProcess:
+    """Run a command and capture text output."""
+    log.debug("run: %s", " ".join(map(str, cmd)))
+    proc = subprocess.run(list(map(str, cmd)), capture_output=True, text=True,
+                          encoding="utf-8", errors="replace", timeout=timeout, cwd=cwd)
+    if check and proc.returncode != 0:
+        tail = (proc.stderr or proc.stdout or "").strip()[-2000:]
+        raise RuntimeError(f"{Path(str(cmd[0])).name} failed ({proc.returncode}): {tail}")
+    return proc
+
+
+def file_id(path: str | Path) -> str:
+    """Stable id for a file: hash of its resolved path."""
+    return hashlib.sha1(str(Path(path).resolve()).encode("utf-8")).hexdigest()[:16]
+
+
+def safe_name(text: str, max_len: int = 150) -> str:
+    text = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "", text).strip().rstrip(".")
+    return text[:max_len] or "track"
+
+
+def to_windows_path(path: str | Path) -> str:
+    """Convert a WSL path (/mnt/d/...) to a Windows path (D:\\...).
+
+    Uses `wslpath` when available (it also handles \\\\wsl$ paths), with a
+    plain /mnt/<drive>/ rewrite as fallback. On native Windows, returns as is.
+    """
+    p = str(path)
+    if os.name == "nt":
+        return str(Path(p).resolve())
+    if shutil.which("wslpath"):
+        try:
+            return run(["wslpath", "-w", p]).stdout.strip()
+        except Exception:  # noqa: BLE001
+            pass
+    m = re.match(r"^/mnt/([a-zA-Z])/(.*)$", p)
+    if m:
+        return f"{m.group(1).upper()}:\\" + m.group(2).replace("/", "\\")
+    return p
+
+
+def to_local_path(path: str) -> str:
+    """Convert a Windows path given on the command line to a path usable here."""
+    if os.name == "nt":
+        return path
+    m = re.match(r"^([a-zA-Z]):[\\/](.*)$", path)
+    if m:
+        if shutil.which("wslpath"):
+            try:
+                return run(["wslpath", "-u", path]).stdout.strip()
+            except Exception:  # noqa: BLE001
+                pass
+        return f"/mnt/{m.group(1).lower()}/" + m.group(2).replace("\\", "/")
+    return path
+
+
+def read_json(path: Path, default=None):
+    try:
+        return json.loads(Path(path).read_text(encoding="utf-8"))
+    except (FileNotFoundError, json.JSONDecodeError):
+        return default
+
+
+def write_json(path: Path, data) -> None:
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+    tmp.replace(path)
+
+
+AUDIO_EXTS = {".mp3", ".flac", ".wav", ".aiff", ".aif", ".m4a", ".mp4", ".ogg", ".opus", ".alac", ".aac"}
+
+
+def iter_audio(paths: Sequence[str | Path]):
+    for p in paths:
+        p = Path(to_local_path(str(p)))
+        if p.is_dir():
+            for f in sorted(p.rglob("*")):
+                if f.suffix.lower() in AUDIO_EXTS and f.is_file():
+                    yield f
+        elif p.suffix.lower() in AUDIO_EXTS and p.exists():
+            yield p
+        else:
+            log.warning("Skipping %s (not an audio file or folder)", p)

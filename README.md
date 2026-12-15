@@ -1,0 +1,130 @@
+# DJ Track Tool
+
+Paste a link (YouTube, Spotify, SoundCloud, Bandcamp…) or `Artist - Title`, and it:
+
+1. **Finds the best copy on Soulseek**: lossless first, the right version (extended/original mix over radio edits), the right length.
+2. **Double-checks it** before keeping it:
+   - fingerprint vs. the link's own audio (Chromaprint)
+   - AcoustID/MusicBrainz identity
+   - length
+   - fake-FLAC / upscaled-MP3 detection (fakeflac-go)
+
+   If a file fails, it tries the next result.
+3. **Analyzes it**:
+   - beatgrid with **tempo changes** (Beat This!)
+   - **song sections** like intro/verse/chorus/break (All-In-One), with **drops** found and cued
+   - **key per section**, so key changes show up (Essentia)
+   - **energy: Low / Medium / High** for the track, plus energy per section
+   - **genre and mood** (Essentia Discogs-EffNet models + MusicBrainz, Last.fm, Discogs)
+   - **volume level** (LUFS loudness, measured with ffmpeg)
+   - **clean metadata**: tidy title with mix name ("Extended Mix"), remixer, album, year, label, catalog number, ISRC
+4. **Writes it for your DJ software**:
+   - tags: BPM, key, genre, mood, energy (also in Grouping), comment with sections/drops/keys, ReplayGain, clean metadata, official cover art
+   - Serato: dynamic beatgrid + section cues in the file's own tags
+   - Rekordbox: XML with dynamic grid, memory cues and hot cues
+   - Traktor: NML with FlexiGrid markers + cues
+   - Engine DJ: grid and cues written into its database
+
+It also works on music you already have (`analyze`), and can re-check files (`check`).
+
+## Install (Windows)
+
+The analysis tools (Essentia, All-In-One) only install cleanly on Linux, so the tool runs inside **WSL** (Ubuntu on Windows). You still use it from Windows.
+
+1. Double-click **`Setup.bat`**. If Ubuntu isn't installed yet, it installs it. Restart if asked, open "Ubuntu" from the Start menu once to create a user, then run `Setup.bat` again.
+2. Open **`config.yaml`** and fill in:
+   - `soulseek.username` / `password`
+   - `music_dir`: where finished tracks go
+   - optional (free) keys: AcoustID, Last.fm, Discogs. These enable identity checks, database genres and cover art lookups.
+3. Run `djtool.bat doctor` to see what's working.
+
+Setup is safe to run again. Doing so updates everything.
+
+## Use
+
+```bat
+djtool.bat get "https://www.youtube.com/watch?v=..."
+djtool.bat get "Bicep - Glue" "https://open.spotify.com/track/..."
+djtool.bat get -f wanted.txt                 :: one link/query per line
+djtool.bat analyze "D:\Music\To Sort"        :: files you already have
+djtool.bat show "D:\Music\track.flac"        :: sections, drops, keys, energy
+djtool.bat show --drops-only                  :: every analyzed track that has drops
+djtool.bat check "D:\Music\track.flac" --link "https://youtu.be/..."
+djtool.bat export -t rekordbox traktor       :: rebuild library files
+```
+
+Double-clicking `djtool.bat` lets you paste links one at a time.
+
+## Getting it into each DJ program
+
+| Software | What you get | How |
+|---|---|---|
+| **Serato** | dynamic beatgrid, 8 colored section cues, BPM lock | Written into the files. Just load them. |
+| **Rekordbox** | dynamic grid (TEMPO per region), memory cues + hot cues, key, genre | Preferences → Advanced → Database → *rekordbox xml* → pick `rekordbox.xml`. Then in the tree: *rekordbox xml* → playlist **DJ Track Tool** → import. Grids from XML apply to tracks that aren't in your collection yet. |
+| **Traktor** | FlexiGrid markers (Traktor Pro 4), cues, key | File → Import Another Collection → `traktor.nml`. Traktor 3 keeps only one tempo. |
+| **Engine DJ** | dynamic grid, section hot cues on empty pads | Add the tracks in Engine once, close Engine, add `engine` to `export.targets` and run `djtool.bat export`. A backup of `m.db` is made each time. |
+| **Anything else** | BPM, key (Camelot/Open Key/musical), genre, mood, comment, cover art | Standard tags. |
+
+The comment tag looks like `High | 8A→9A | 0:00 Intro 8A, 0:31 Build 1 8A, 0:46 DROP 1 8A, 1:47 Break 1 9A…`
+and `show` prints:
+
+```
+  Bicep - Glue (Extended Mix)
+  130 BPM | 8A | Energy High | -8.1 LUFS
+      0:00  Intro        8A   ##
+      0:30  Build 1      8A   #####
+      0:44  Drop 1       8A   ##########  <-- DROP
+      ...
+```
+
+Hot cues (8 pads) always include the drops; every section also gets a memory cue in Rekordbox.
+
+**Energy** mixes Essentia's mood models (danceable, aggressive, party, relaxed) with tempo and loudness. Change the `energy.high` / `energy.low` settings if your library leans one way.
+**Drops** are found bar by bar: the downbeat where the bass comes in hard and stays among the loudest parts of the track. Without All-In-One, the 16-bar blocks are named by energy (Intro, Build, Drop, Break, Main, Outro).
+**Volume** is stored as ReplayGain 2.0 tags and a LUFS value; the audio isn't changed. Rekordbox, Serato and Traktor use their own auto-gain; players like Mixxx, VirtualDJ and foobar read ReplayGain.
+**Metadata** for downloads trusts MusicBrainz and the link over the uploader's tags. For your own files it keeps what you have, fixes formatting, and fills in what's missing.
+
+## How the checks decide
+
+A download is **rejected** if any of these fail:
+- it doesn't decode
+- its length is off (longer is allowed for extended mixes)
+- its fingerprint matches a different song
+- it doesn't match the link's audio
+- it's a lossless file with a cut-off spectrum
+
+It's **accepted with a warning** if nothing could confirm the identity, for example an underground track with no AcoustID entry and a link with no audio. Every decision is logged in `~/djtool-data/logs/djtool.log` and saved per track in `~/djtool-data/downloads/`.
+
+## Tools used
+
+| Job | Tool |
+|---|---|
+| Soulseek | [Sockseek](https://github.com/fiso64/sockseek) (formerly sldl) |
+| Links | [yt-dlp](https://github.com/yt-dlp/yt-dlp), [spotDL](https://github.com/spotDL/spotify-downloader) |
+| Decode/convert | [FFmpeg](https://ffmpeg.org) |
+| Fingerprints | [Chromaprint/fpcalc](https://acoustid.org/chromaprint), [AcoustID](https://acoustid.org), [pyacoustid](https://github.com/beetbox/pyacoustid) |
+| Fake lossless | [fakeflac-go](https://github.com/drichline/fakeflac-go) |
+| Beats | [Beat This!](https://github.com/CPJKU/beat_this) |
+| Sections | [All-In-One](https://github.com/mir-aidj/all-in-one) |
+| Key, genre, mood | [Essentia](https://essentia.upf.edu) + [Essentia models](https://essentia.upf.edu/models.html) |
+| Database tags | [MusicBrainz](https://musicbrainz.org), [Last.fm](https://www.last.fm/api), [Discogs](https://www.discogs.com/developers) |
+| Cover art | link artwork, [Cover Art Archive](https://coverartarchive.org), iTunes Search, Deezer |
+| Tags | [mutagen](https://github.com/quodlibet/mutagen) |
+| Rekordbox XML | [pyrekordbox](https://github.com/dylanljones/pyrekordbox) |
+
+The project's own code covers what no library does:
+- turning beat times into tempo-change grid markers
+- per-section key smoothing
+- result ranking
+- the Serato tag encoder (FLAC/M4A too)
+- the Traktor NML writer
+- the Engine DJ beatgrid/cue blobs
+
+The Engine blobs follow [libdjinterop](https://github.com/xsco/libdjinterop) and the Serato formats follow [serato-tags](https://github.com/Holzhaus/serato-tags).
+
+## Notes
+
+- Essentia's models are CC BY-NC-SA (non-commercial use).
+- Only download music you have the right to.
+- Running on CPU: All-In-One takes about 1–2 minutes per track and everything else takes seconds.
+- Tests (inside WSL, from the project folder): `~/.djtool/venv/bin/pytest tests`

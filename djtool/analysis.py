@@ -1,0 +1,337 @@
+"""Full analysis of one file: grid, sections, keys, genre, mood, database tags."""
+from __future__ import annotations
+
+import shutil
+import tempfile
+from collections import Counter
+from pathlib import Path
+
+import numpy as np
+
+from . import backends as B
+from . import dbtags, energy, loudness, metadata
+from . import keys as K
+from .models import Analysis, KeyRegion, Section
+from .probe import probe, to_wav
+from .tempo import build_grid
+from .util import file_id, log, read_json, write_json
+
+LABELS = {"intro": "Intro", "outro": "Outro", "break": "Break", "bridge": "Bridge",
+          "inst": "Inst", "solo": "Solo", "verse": "Verse", "chorus": "Chorus"}
+
+
+def store_path(cfg, path: Path) -> Path:
+    return cfg.library / "analysis" / f"{file_id(path)}.json"
+
+
+def load_stored(cfg, path: Path) -> Analysis | None:
+    d = read_json(store_path(cfg, path))
+    return Analysis.from_dict(d) if d else None
+
+
+def all_stored(cfg) -> list[Analysis]:
+    out = []
+    for f in sorted((cfg.library / "analysis").glob("*.json")):
+        d = read_json(f)
+        if d and Path(d["path"]).exists():
+            out.append(Analysis.from_dict(d))
+    return out
+
+
+# ------------------------------------------------------------- sections ---
+
+def _snap(t: float, grid: np.ndarray, max_dist: float) -> float:
+    if len(grid) == 0:
+        return t
+    i = int(np.argmin(np.abs(grid - t)))
+    return float(grid[i]) if abs(grid[i] - t) <= max_dist else t
+
+
+def sections_from_allin1(segments: list[dict], downbeats: list[float], duration: float) -> list[Section]:
+    db = np.asarray(downbeats)
+    beat_len = float(np.median(np.diff(db))) / 4 if len(db) > 2 else 0.5
+    out: list[Section] = []
+    counts: Counter = Counter()
+    for seg in segments:
+        lab = seg.get("label", "")
+        if lab in ("start", "end"):
+            continue
+        s = _snap(float(seg["start"]), db, beat_len * 1.5)
+        e = _snap(float(seg["end"]), db, beat_len * 1.5)
+        if e - s < beat_len * 8 and out:              # shorter than 2 bars: merge into previous
+            out[-1].end = e
+            continue
+        name = LABELS.get(lab, lab.title() or "Part")
+        counts[name] += 1
+        out.append(Section(start=round(s, 3), end=round(e, 3), label=name))
+    # number repeated labels: Chorus 1, Chorus 2...
+    totals = Counter(s.label for s in out)
+    seen: Counter = Counter()
+    for s in out:
+        if totals[s.label] > 1:
+            seen[s.label] += 1
+            s.label = f"{s.label} {seen[s.label]}"
+    if out:
+        out[-1].end = max(out[-1].end, duration)
+    return out
+
+
+def sections_from_phrases(downbeats: list[float], duration: float, bars: int) -> list[Section]:
+    db = list(downbeats)
+    if not db:
+        return [Section(0.0, duration, "Track")]
+    starts = [0.0] + db[bars::bars] if db[0] > 1.0 else db[::bars]
+    starts = sorted(set(round(s, 3) for s in starts))
+    ends = starts[1:] + [duration]
+    return [Section(s, e, f"Phrase {i + 1}") for i, (s, e) in enumerate(zip(starts, ends))]
+
+
+# ------------------------------------------------------------------- keys ---
+
+def smooth_keys(sections: list[Section], global_key: str, global_strength: float,
+                min_strength: float, min_region_s: float) -> list[KeyRegion]:
+    """Only accept a section key that differs from the track key when the detector
+    is confident and the new key lasts long enough. Relative major/minor flips
+    (8A <-> 8B) need extra confidence because detectors confuse them often."""
+    for s in sections:
+        if not s.key or s.key == global_key:
+            s.key = s.key or global_key
+            continue
+        need = min_strength + (0.12 if K.same_camelot_number(s.key, global_key) else 0.0)
+        if s.key_strength < need:
+            s.key = global_key
+    regions: list[KeyRegion] = []
+    for s in sections:
+        if regions and regions[-1].key == s.key:
+            regions[-1].end = s.end
+            regions[-1].strength = max(regions[-1].strength, s.key_strength)
+        else:
+            regions.append(KeyRegion(s.start, s.end, s.key, s.key_strength))
+    # drop regions that are too short: give them to the longer neighbour
+    changed = True
+    while changed and len(regions) > 1:
+        changed = False
+        for i, r in enumerate(regions):
+            if r.key != global_key and (r.end - r.start) < min_region_s:
+                nb = regions[i - 1] if i > 0 else regions[i + 1]
+                for s in sections:
+                    if r.start <= s.start < r.end:
+                        s.key = nb.key
+                if i > 0:
+                    regions[i - 1].end = r.end
+                else:
+                    regions[i + 1].start = r.start
+                regions.pop(i)
+                changed = True
+                break
+    # re-merge neighbours that now share a key
+    merged: list[KeyRegion] = []
+    for r in regions:
+        if merged and merged[-1].key == r.key:
+            merged[-1].end = r.end
+        else:
+            merged.append(r)
+    return merged
+
+
+# ------------------------------------------------------------------- main ---
+
+def analyze(path: Path, cfg, identity: dict | None = None, artist: str = "", title: str = "",
+            force: bool = False) -> Analysis:
+    path = Path(path)
+    if not force:
+        old = load_stored(cfg, path)
+        if old and old.grid and old.version >= Analysis.version:
+            log.info("Already analyzed: %s (use --force to redo)", path.name)
+            return old
+    a = cfg["analysis"]
+    info = probe(path, cfg)
+    res = Analysis(path=str(path), duration=info.duration, sample_rate=info.sample_rate,
+                   artist=artist or info.tags.get("artist", ""), title=title or info.tags.get("title", ""),
+                   identity=dict(identity or {}))
+    work = Path(tempfile.mkdtemp(prefix="djtool-"))
+    try:
+        wav = to_wav(path, work / "track.wav", sr=44100, cfg=cfg)
+
+        # beats + sections
+        allin = None
+        if a["sections"] == "allin1" or a["beats"] == "allin1" or not B.has_beat_this():
+            log.info("  sections: All-In-One")
+            allin = B.run_allin1(path, cfg, wav)
+        if a["beats"] == "beat_this" and B.has_beat_this():
+            log.info("  beats: Beat This!")
+            beats, downbeats = B.beats_beat_this(wav, cfg)
+            res.backends["beats"] = "beat_this"
+        elif allin:
+            beats, downbeats = allin.get("beats", []), allin.get("downbeats", [])
+            res.backends["beats"] = "allin1"
+        else:
+            raise RuntimeError("No beat tracker available (install Beat This! or All-In-One).")
+
+        markers, summ = build_grid(beats, downbeats, a["bpm_range"], a["tempo_tolerance"], a["round_bpm"])
+        res.grid, res.beats, res.downbeats = markers, [round(b, 4) for b in summ.get("beats", beats)], \
+            [round(d, 4) for d in downbeats]
+        res.bpm, res.bpm_min, res.bpm_max = summ["bpm"], summ["bpm_min"], summ["bpm_max"]
+        res.variable_tempo = summ["variable"]
+        log.info("  tempo: %.2f BPM%s", res.bpm,
+                 f" (varies {res.bpm_min:.1f}-{res.bpm_max:.1f}, {len(markers)} markers)" if res.variable_tempo else "")
+
+        if allin and allin.get("segments"):
+            res.sections = sections_from_allin1(allin["segments"], res.downbeats, info.duration)
+            res.backends["sections"] = "allin1"
+        else:
+            res.sections = sections_from_phrases(res.downbeats, info.duration, a["phrase_bars"])
+            res.backends["sections"] = "phrases"
+
+        # energy per section + drops (also names plain phrases: Intro/Build/Drop/Break/Outro)
+        try:
+            rms_db, bass_db, fps = energy.frame_features(read_mono(wav), 44100)
+            e = cfg["energy"]
+            bar = 240.0 / res.bpm if res.bpm else 2.0
+            times = energy.find_drop_times(res.downbeats, rms_db, bass_db, fps,
+                                           e["drop_min_bass_jump_db"], e["drop_min_gap_bars"])
+            drops = energy.apply_drops(res.sections, times, bar)
+            energy.section_energy(res.sections, rms_db, bass_db, fps)
+            energy.label_sections(res.sections, drops, res.backends["sections"] == "phrases", e["rename_drops"])
+            if drops:
+                log.info("  drops: %s", ", ".join(_mmss(res.sections[i].start) for i in drops))
+        except Exception as ex:  # noqa: BLE001
+            log.warning("  section energy failed: %s", ex)
+
+        # keys
+        if B.has_essentia():
+            audio = B.load_mono(wav, 44100)
+            res.key, res.key_strength = B.key_of(audio, a["key_profile"])
+            for s in res.sections:
+                s.key, s.key_strength = B.key_of(audio[int(s.start * 44100):int(s.end * 44100)], a["key_profile"])
+            bar_s = 240.0 / res.bpm if res.bpm else 2.0
+            res.key_regions = smooth_keys(res.sections, res.key, res.key_strength,
+                                          a.get("key_change_min_strength", 0.55),
+                                          a["min_key_region_bars"] * bar_s)
+            res.backends["key"] = f"essentia:{a['key_profile']}"
+            ks = " -> ".join(f"{K.to_camelot(r.key)}" for r in res.key_regions)
+            log.info("  key: %s (%s)%s", res.key, K.to_camelot(res.key),
+                     f"  changes: {ks}" if len(res.key_regions) > 1 else "")
+
+            # genre / mood models
+            try:
+                res.styles_ml, res.moods_ml = B.ml_tags(wav, cfg)
+                if res.styles_ml:
+                    res.backends["genre"] = "essentia:discogs-effnet"
+            except Exception as e:  # noqa: BLE001
+                log.warning("  genre/mood models failed: %s", e)
+        else:
+            log.warning("  Essentia not installed: no key/genre/mood (run setup in WSL)")
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+    # volume
+    try:
+        res.loudness = loudness.measure(path, cfg)
+        log.info("  loudness: %.1f LUFS, peak %.1f dBTP", res.loudness["lufs"], res.loudness["true_peak_db"])
+    except Exception as ex:  # noqa: BLE001
+        log.warning("  loudness failed: %s", ex)
+
+    res.energy_level, res.energy_score = energy.track_level(res.moods_ml, res.bpm, res.loudness.get("lufs"),
+                                                            cfg["energy"])
+    log.info("  energy: %s", res.energy_level)
+
+    # database tags
+    ident = res.identity
+    try:
+        res.db_tags = dbtags.collect(cfg, res.artist, res.title,
+                                     ident.get("recording_id", ""), ident.get("isrc", ""))
+    except Exception as e:  # noqa: BLE001
+        log.warning("  database lookup failed: %s", e)
+    mb = res.db_tags.get("musicbrainz", {})
+    res.artist = res.artist or mb.get("artist", "")
+    res.title = res.title or mb.get("title", "")
+
+    # clean metadata
+    m = cfg["metadata"]
+    if m["enabled"]:
+        try:
+            metadata.enrich_release(cfg, res.db_tags)
+        except Exception as ex:  # noqa: BLE001
+            log.warning("  release lookup failed: %s", ex)
+        trust = bool(ident.get("verify"))                # fresh download -> database/link values win
+        res.meta = metadata.build(info.tags, artist, title, res.db_tags, path,
+                                  mix_hint=ident.get("mix", ""), trust_db=trust)
+        res.artist, res.title = res.meta["artist"] or res.artist, res.meta["title"] or res.title
+        log.info("  metadata: %s - %s%s", res.artist, res.title,
+                 "".join(f" | {res.meta[k]}" for k in ("label", "year") if res.meta.get(k)))
+        if m["rename_files"] or (trust and m["rename_downloads"]):
+            path = rename(path, res, cfg)
+
+    res.genres, res.moods = merge_tags(res, cfg)
+    log.info("  genre: %s | mood: %s", ", ".join(res.genres) or "-", ", ".join(res.moods) or "-")
+    write_json(store_path(cfg, path), res.to_dict())
+    for line in timeline(res, cfg["tags"]["key_notation"]):
+        log.info(line)
+    return res
+
+
+def read_mono(wav: Path) -> np.ndarray:
+    """16-bit WAV (from ffmpeg) -> mono float32."""
+    import wave
+    with wave.open(str(wav), "rb") as w:
+        ch, n = w.getnchannels(), w.getnframes()
+        data = np.frombuffer(w.readframes(n), dtype=np.int16).astype(np.float32) / 32768.0
+    return data.reshape(-1, ch).mean(axis=1) if ch > 1 else data
+
+
+def _mmss(t: float) -> str:
+    return f"{int(t // 60)}:{int(t % 60):02d}"
+
+
+def rename(path: Path, res: Analysis, cfg) -> Path:
+    """Rename the file to the cleaned name; moves its saved analysis too."""
+    new = path.with_name(metadata.file_name(res.meta, cfg["metadata"]["file_name_format"]) + path.suffix.lower())
+    if new == path:
+        return path
+    if new.exists():
+        log.info("  not renamed: %s already exists", new.name)
+        return path
+    old_store = store_path(cfg, path)
+    path.rename(new)
+    if old_store.exists():
+        old_store.unlink()
+    res.path = str(new)
+    log.info("  renamed to: %s", new.name)
+    return new
+
+
+def timeline(a: Analysis, notation: str = "camelot") -> list[str]:
+    """Readable overview: one line per section with key and an energy bar."""
+    head = f"  {a.artist} - {a.title}" if a.artist else f"  {Path(a.path).stem}"
+    bpm = f"{a.bpm_min:.0f}-{a.bpm_max:.0f} BPM" if a.variable_tempo else f"{a.bpm:.0f} BPM"
+    keys = " > ".join(K.format_key(r.key, notation) for r in a.key_regions) or K.format_key(a.key, notation)
+    info = [bpm, keys, f"Energy {a.energy_level}" if a.energy_level else "",
+            f"{a.loudness['lufs']:.1f} LUFS" if a.loudness.get("lufs") is not None else ""]
+    lines = [head, "  " + " | ".join(x for x in info if x)]
+    for s in a.sections:
+        bar = "#" * max(1, round(s.energy * 10))
+        mark = "  <-- DROP" if s.is_drop else ""
+        lines.append(f"    {_mmss(s.start):>6}  {s.label:<12} {K.format_key(s.key or a.key, notation):<4} {bar:<10}{mark}")
+    return lines
+
+
+def merge_tags(res: Analysis, cfg) -> tuple[list[str], list[str]]:
+    a = cfg["analysis"]
+    genres, moods = dbtags.split_genre_mood(res.db_tags)
+    # model styles look like "Electronic---Deep House": keep the style part
+    for style, score in sorted(res.styles_ml.items(), key=lambda x: -x[1]):
+        if score < a["genre_threshold"] or len(genres) >= a["max_genres"]:
+            break
+        name = style.split("---")[-1]
+        if name.lower() not in {g.lower() for g in genres}:
+            genres.append(name)
+    for mood, score in sorted(res.moods_ml.items(), key=lambda x: -x[1]):
+        if len(moods) >= a["max_moods"]:
+            break
+        if score >= 0.6 or (mood not in ("happy", "sad", "relaxed", "aggressive", "party", "danceable")
+                            and score >= 0.1):
+            name = mood.replace("_", " ").title()
+            if name.lower() not in {m.lower() for m in moods}:
+                moods.append(name)
+    return genres[: a["max_genres"]], moods[: a["max_moods"]]

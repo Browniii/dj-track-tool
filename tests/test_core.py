@@ -1,0 +1,220 @@
+"""Tests for the parts this project implements itself (no network, no ML)."""
+import struct
+import sys
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from djtool import keys as K  # noqa: E402
+from djtool.models import Analysis, GridMarker, Section  # noqa: E402
+from djtool.tempo import beats_between, build_grid, effective_bpm  # noqa: E402
+
+
+# ------------------------------------------------------------------- keys ---
+
+@pytest.mark.parametrize("key,cam,ok,trk", [
+    ("C", "8B", "1d", 0), ("Am", "8A", "1m", 21), ("F#m", "11A", "4m", 18),
+    ("Db", "3B", "8d", 1), ("Ebm", "2A", "7m", 15), ("F", "7B", "12d", 5), ("Dm", "7A", "12m", 14),
+])
+def test_key_notations(key, cam, ok, trk):
+    assert K.to_camelot(key) == cam
+    assert K.to_openkey(key) == ok
+    assert K.traktor_key_value(key) == trk
+    assert K.to_musical(cam) == key
+    assert K.to_musical(ok) == key
+
+
+def test_key_aliases():
+    assert K.normalize("C#", "minor") == "Dbm"
+    assert K.normalize("A#", "major") == "Bb"
+    assert K.to_camelot("G# minor") == "1A"
+    assert K.same_camelot_number("Am", "C")
+
+
+# ------------------------------------------------------------------ tempo ---
+
+def make_beats(segments, jitter=0.004, seed=0):
+    """segments: [(bpm, n_beats)] -> beat times and downbeats (4/4)."""
+    rng = np.random.default_rng(seed)
+    t, beats = 0.37, []
+    for bpm, n in segments:
+        for _ in range(n):
+            beats.append(t)
+            t += 60.0 / bpm
+    beats = np.array(beats) + rng.normal(0, jitter, len(beats))
+    return beats, beats[::4]
+
+
+def test_constant_tempo_rounds_to_integer():
+    beats, db = make_beats([(127.98, 400)])
+    grid, s = build_grid(beats, db)
+    assert len(grid) == 1
+    assert grid[0].bpm == 128.0
+    assert not s["variable"]
+    assert grid[0].bar_beat == 1
+
+
+def test_tempo_change_detected():
+    beats, db = make_beats([(128, 128), (140, 128)])
+    grid, s = build_grid(beats, db)
+    assert s["variable"]
+    assert len(grid) == 2
+    assert abs(grid[0].bpm - 128) < 0.2 and abs(grid[1].bpm - 140) < 0.2
+    change_time = beats[128]
+    assert abs(grid[1].time - change_time) < 60 / 128 * 4 + 0.05    # within a bar
+    assert grid[1].bar_beat == 1                                     # moved onto a downbeat
+
+
+def test_half_tempo_is_doubled():
+    beats, db = make_beats([(64, 200)])
+    grid, s = build_grid(beats, db, bpm_range=(70, 180))
+    assert abs(s["bpm"] - 128) < 0.3
+
+
+def test_drifting_tempo_gets_bar_markers():
+    # live drummer: tempo creeps from 118 to 126 over the track
+    bpms = np.linspace(118, 126, 256)
+    t, beats = 0.2, []
+    for b in bpms:
+        beats.append(t)
+        t += 60 / b
+    beats = np.array(beats)
+    grid, s = build_grid(beats, beats[::4])
+    assert len(grid) > 5
+    assert s["bpm_min"] < 120 and s["bpm_max"] > 124
+
+
+def test_effective_bpm_lands_on_next_marker():
+    beats, db = make_beats([(128, 64), (100, 64)], jitter=0)
+    grid, _ = build_grid(beats, db)
+    for k in range(len(grid) - 1):
+        n = beats_between(grid, k)
+        t = grid[k].time + n * 60 / effective_bpm(grid, k)
+        assert abs(t - grid[k + 1].time) < 1e-6
+
+
+# ----------------------------------------------------------- key smoothing ---
+
+def test_key_smoothing_ignores_weak_and_short_changes():
+    from djtool.analysis import smooth_keys
+    secs = [Section(0, 30, "Intro", "Am", 0.8), Section(30, 60, "Verse", "C", 0.6),     # relative minor flip, weak
+            Section(60, 62, "Break", "Em", 0.9),                                          # too short
+            Section(62, 120, "Chorus", "Bm", 0.85), Section(120, 180, "Outro", "Bm", 0.8)]
+    regions = smooth_keys(secs, "Am", 0.7, 0.55, 15)
+    assert [r.key for r in regions] == ["Am", "Bm"]
+    assert regions[1].start == 60 or regions[1].start == 62
+
+
+# ------------------------------------------------------------------ serato ---
+
+def _analysis(grid, sections=None):
+    return Analysis(path="x.mp3", duration=240, bpm=grid[0].bpm, grid=grid, key="Am",
+                    sections=sections or [Section(0, 30, "Intro", "Am"), Section(30, 240, "Chorus 1", "Am")])
+
+
+def test_serato_beatgrid_layout():
+    pytest.importorskip("mutagen")
+    from djtool.exporters.serato import beatgrid_bytes
+    g = [GridMarker(0.5, 128.0, 0), GridMarker(30.5, 140.0, 64)]
+    b = beatgrid_bytes(_analysis(g))
+    assert b[:2] == b"\x01\x00"
+    assert struct.unpack(">I", b[2:6])[0] == 2
+    pos, nbeats = struct.unpack(">fI", b[6:14])
+    assert abs(pos - 0.5) < 1e-6 and nbeats == 64
+    pos2, bpm2 = struct.unpack(">ff", b[14:22])
+    assert abs(pos2 - 30.5) < 1e-5 and abs(bpm2 - 140) < 1e-4
+    assert len(b) == 23
+
+
+def test_serato_markers2_roundtrip():
+    pytest.importorskip("mutagen")
+    import base64
+    from djtool.exporters.serato import markers2_geob, markers2_payload, vorbis_value
+    payload = markers2_payload([(0, 12.345, (0xCC, 0, 0), "Drop 8A")])
+    geob = markers2_geob(payload)
+    assert geob[:2] == b"\x01\x01" and len(geob) >= 470
+    b64 = geob[2:].rstrip(b"\x00").replace(b"\n", b"")
+    raw = base64.b64decode(b64 + b"=" * (-len(b64) % 4))
+    assert raw.startswith(b"\x01\x01COLOR\x00")
+    i = raw.index(b"CUE\x00") + 4
+    (ln,) = struct.unpack(">I", raw[i:i + 4])
+    cue = raw[i + 4:i + 4 + ln]
+    assert cue[1] == 0 and struct.unpack(">I", cue[2:6])[0] == 12345
+    assert cue[7:10] == b"\xcc\x00\x00" and cue[12:].rstrip(b"\x00") == b"Drop 8A"
+    # FLAC wrapper
+    v = vorbis_value("Serato BeatGrid", b"\x01\x00")
+    raw = base64.b64decode(v.replace("\n", "") + "=" * (-len(v.replace("\n", "")) % 4))
+    assert raw == b"application/octet-stream\x00\x00Serato BeatGrid\x00\x01\x00"
+
+
+# ------------------------------------------------------------------ engine ---
+
+def test_engine_blob_roundtrip():
+    from djtool.exporters.engine import (decode_beatdata, decode_quickcues, encode_beatdata,
+                                         encode_quickcues, grid_markers)
+    g = [GridMarker(0.5, 128.0, 0), GridMarker(30.5, 140.0, 64)]
+    a = _analysis(g)
+    markers = grid_markers(a, 44100.0)
+    assert markers[0]["number_of_beats"] == 64 and markers[-1]["number_of_beats"] == 0
+    assert markers[1]["beat_number"] == 64
+    d = {"sample_rate": 44100.0, "samples": 240 * 44100.0, "is_set": 1,
+         "default": markers, "adjusted": markers, "extra": b""}
+    back = decode_beatdata(encode_beatdata(d))
+    assert back["adjusted"] == markers and back["sample_rate"] == 44100.0
+    q = {"cues": [{"label": "Intro 8A", "sample_offset": 22050.0, "argb": (255, 0, 136, 204)}] +
+         [{"label": "", "sample_offset": -1.0, "argb": (0, 0, 0, 0)}] * 7,
+         "adjusted_main": 100.0, "is_adjusted": 0, "default_main": 100.0, "extra": b""}
+    assert decode_quickcues(encode_quickcues(q)) == q
+
+
+# ------------------------------------------------------------ traktor/rb ---
+
+def test_traktor_location():
+    from djtool.exporters.traktor import _location, _primary_key
+    loc = _location(r"D:\Music\DJ\Artist - Song.flac")
+    assert loc == {"DIR": "/:Music/:DJ/:", "FILE": "Artist - Song.flac", "VOLUME": "D:", "VOLUMEID": "D:"}
+    assert _primary_key(r"D:\Music\DJ\Artist - Song.flac") == "D:/:Music/:DJ/:Artist - Song.flac"
+
+
+def test_windows_path_conversion():
+    from djtool.util import to_local_path, to_windows_path
+    assert to_windows_path("/mnt/d/Music/a b.mp3") == r"D:\Music\a b.mp3"
+    assert to_local_path(r"D:\Music\a b.mp3") == "/mnt/d/Music/a b.mp3"
+
+
+# ----------------------------------------------------------- fingerprints ---
+
+def test_fingerprint_similarity():
+    pytest.importorskip("rapidfuzz")
+    from djtool.verify import fingerprint_similarity
+    rng = np.random.default_rng(1)
+    a = rng.integers(0, 2**32, 600, dtype=np.uint64).astype(np.uint32)
+    noisy = a.copy()
+    flip = rng.integers(0, 32, 600)
+    mask = (rng.random(600) < 0.5).astype(np.uint32) << flip.astype(np.uint32)
+    noisy ^= mask                                         # ~1 bit error in half the frames
+    longer = np.concatenate([rng.integers(0, 2**32, 300, dtype=np.uint64).astype(np.uint32), noisy])
+    other = rng.integers(0, 2**32, 900, dtype=np.uint64).astype(np.uint32)
+    assert fingerprint_similarity(a[:200], longer) > 0.95   # found at offset 300 (extended intro)
+    assert fingerprint_similarity(a[:200], other) < 0.62
+
+
+def test_candidate_parsing_and_ranking():
+    pytest.importorskip("rapidfuzz")
+    from djtool import config
+    from djtool.models import Reference
+    from djtool.soulseek import parse_candidates, rank
+    js = """[{"Username": "u1", "Files": [
+               {"Filename": "@@a\\\\Music\\\\Artist - Song (Radio Edit).mp3", "BitRate": 320, "Length": 180},
+               {"Filename": "@@a\\\\Music\\\\Artist - Song (Extended Mix).flac", "Length": 360}]},
+             {"Username": "u2", "Filename": "@@b\\\\x\\\\Artist - Song.mp3", "BitRate": 128, "Length": 181}]"""
+    cands = parse_candidates(js)
+    assert len(cands) == 3
+    cfg = config.load("/nonexistent.yaml")
+    ranked = rank(cands, Reference(query="", artist="Artist", title="Song", duration=180), cfg)
+    assert ranked[0].ext == "flac" and "extended" in ranked[0].filename.lower()
+    assert ranked[-1].bitrate == 128
+    assert ranked[0].link == "slsk://u1/@@a/Music/Artist - Song (Extended Mix).flac"
