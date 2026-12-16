@@ -12,7 +12,7 @@ Serato, Rekordbox, Traktor and Engine DJ. See README.md for the user-facing desc
 - `DJ Track Tool.exe` (source `launcher/App.cs`, built by `launcher/build.ps1` during setup, not committed) is the app's
   own window. Tested: start, playback, file picker, Show in Explorer, analysis through WSL.
 - Run for real on generated tracks: Beat This!, Essentia (24/24 known keys), genre/mood models, allin1 (with everything else 12-15 s a track on an RTX 4070 Ti, 3 min on
-  CPU). **Not run yet:** Soulseek search/download (needs the user's login), real music.
+  CPU). **Not run yet:** a Soulseek download. Real music: two songs.
 
 ## Next steps
 1. `get` with a real login; `analyze` on copies of real tracks.
@@ -30,6 +30,25 @@ Serato, Rekordbox, Traktor and Engine DJ. See README.md for the user-facing desc
   app couldn't be opened again ("Address already in use").
 - Steps that run side by side fight over CPU threads: keep the thread limits in `backends.py` and `sections_worker.py`.
 - `wslpath` starts a process: per folder (cached), never per track.
+
+- A test config needs its own `library_dir` too, or test songs end up in the user's real library (happened once).
+
+## Tempo (`tempo.py`)
+- The tracker answers in 20 ms steps and wanders in breakdowns. So: one tempo fitted over the whole song and aligned to the hits
+  (`attacks`, `_align`); several tempos (`_stretches`, `_follow`) only win in `_best_grid` when they score clearly better.
+- Measured on generated songs: 23 steady tempos 80-175.5 all within 0.02 BPM, grid within 1 ms (7 ms when 127.98 is rounded to 128).
+  Changing tempos: 7 of 8 right; a jump 100 to 150 is read as 100 and marked "not sure". Real music: only two songs so far
+  (155.00 and 130.00, one tempo each; the old version gave 119 and 55 markers).
+- Confidence is in `Analysis.tempo` and shows as `?` in the list.
+
+## Finding the song in a YouTube video (`identify.py`)
+- YouTube's music details, then title/description splits checked with iTunes/Deezer, then Claude, then the best guess.
+- Claude runs through Windows' `claude.exe` from WSL with WebSearch as its only tool; the video's text is untrusted.
+  **Not seen working yet:** Claude Code on this PC isn't logged in.
+
+## Fake lossless
+- fakeflac-go only sees a cutoff: on test audio it flagged MP3 128-320 but missed V0, AAC 256 and Opus 160, and it flags dull
+  lossless audio. lossprint (Hugging Face, MIT, 5.7 MB ONNX) claims to catch those; the user hasn't been asked/agreed to download it yet.
 
 ## The app
 - `ui/server.py` stdlib HTTP server on 127.0.0.1; every /api call needs the page's token, files are only

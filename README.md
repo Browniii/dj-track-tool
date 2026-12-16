@@ -15,7 +15,7 @@ Paste a link (YouTube, Spotify, SoundCloud, Bandcamp…) or `Artist - Title`, an
    - **song sections** like intro/verse/chorus/break (All-In-One), with **drops** found and cued
    - **key per section**, so key changes show up (Essentia)
    - **energy: Low / Medium / High** for the track, plus energy per section
-   - **genre and mood** (Essentia Discogs-EffNet models + MusicBrainz, Last.fm, Discogs)
+   - **genre (up to 4 per song) and mood** (Essentia Discogs-EffNet models + MusicBrainz, Last.fm, Discogs)
    - **volume level** (LUFS loudness, measured with ffmpeg)
    - **clean metadata**: tidy title with mix name ("Extended Mix"), remixer, album, year, label, catalog number, ISRC
 4. **Writes it for your DJ software**:
@@ -48,6 +48,8 @@ Double-click **`DJ Track Tool.exe`** (keep it in this folder; make a shortcut fo
 
 - The list is built for big libraries: search, sorting and scrolling stay instant with 5,000 songs. Filter by text, BPM range, key or energy; click a column to sort. Put words in "quotes" to find them exactly.
 - The top strip shows the beats and bar numbers around the playhead: drag it to scrub, use the mouse wheel to zoom. Click the overview or a section below it to jump there.
+- **Quality** column: `Fake FLAC?` in red means high frequencies are missing, so the file was probably an MP3 before. Click the column to put those on top, or search for `fake`. It's a hint, not proof: it misses some fakes (AAC, Opus, V0 MP3) and can be wrong about old or very dull recordings.
+- **BPM** with a `?` means the tool isn't sure. *Details* shows how many beats one steady tempo explains.
 - **Right-click** a song for: play, what mixes with it, everything by that artist, copy its name, Show in Explorer, details, check quality, analyze again.
 - **Mixes with this** shows only tracks with a matching key and a tempo within 6%.
 
@@ -137,6 +139,9 @@ It's **accepted with a warning** if nothing could confirm the identity, for exam
 
 The project's own code covers what no library does:
 - turning beat times into tempo-change grid markers
+- one tempo or several: the grid is built both ways and scored against the hits in the sound, several only win when clearly better
+- sections always start on a bar line of the grid
+- artist and title from YouTube texts: checked with iTunes and Deezer, then Claude with web search as a last resort (optional, needs Claude Code logged in)
 - per-section key smoothing
 - result ranking
 - the Serato tag encoder (FLAC/M4A too)

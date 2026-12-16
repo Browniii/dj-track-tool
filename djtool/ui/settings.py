@@ -20,6 +20,7 @@ FIELDS: dict[str, type] = {
     "soulseek.username": str, "soulseek.password": str,
     "soulseek.prefer_extended": bool, "soulseek.min_bitrate": int,
     "databases.acoustid_key": str, "databases.lastfm_key": str, "databases.discogs_token": str,
+    "databases.ai_lookup": bool,
     "tags.key_notation": str, "tags.write_replaygain": bool, "tags.cover_art": bool,
     "analysis.sections": str, "analysis.device": str,
     "metadata.rename_files": bool,

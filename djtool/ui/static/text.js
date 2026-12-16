@@ -17,7 +17,9 @@ export const TEXT = {
   zoom: 'Drag to move, scroll to zoom',
   tracks: n => n === 1 ? '1 track' : `${n.toLocaleString()} tracks`,
   some_tracks: (n, all) => `${n.toLocaleString()} of ${all.toLocaleString()}`,
-  cols: { title: 'Title', artist: 'Artist', bpm: 'BPM', key: 'Key', energy: 'Energy', drops: 'Drops', genre: 'Genre', lufs: 'LUFS', length: 'Length', added: 'Added' },
+  cols: { title: 'Title', artist: 'Artist', bpm: 'BPM', key: 'Key', energy: 'Energy', drops: 'Drops', genre: 'Genre', quality: 'Quality', lufs: 'LUFS', length: 'Length', added: 'Added' },
+  fake: format => `Fake ${format}?`,
+  fake_hint: 'High frequencies are missing, so this was probably an MP3 or another compressed file before.',
   facts: { bpm: 'BPM', key: 'Key', energy: 'Energy', lufs: 'LUFS' },
   blank_title: 'Add your first track',
   blank_line: 'Paste a link below to find the best copy, or add music you already have.',
@@ -51,8 +53,10 @@ export const TEXT = {
   // details sheet
   d: {
     title: 'Details', explorer: 'Show in Explorer', quality: 'Check quality', redo: 'Analyze again',
-    checks: 'Checks when it was downloaded', file: 'File', path: 'Location', format: 'Format', source: 'Found from',
-    genres: 'Genre', moods: 'Mood', key: 'Key', tempo: 'Tempo', loudness: 'Loudness', peak: 'True peak',
+    checks: 'Checks when it was downloaded', file: 'File', path: 'Location', format: 'Format', real: 'Real lossless', real_ok: 'No sign of a fake', real_fake: 'Probably fake: high frequencies are missing', real_unknown: 'Not checked', source: 'Found from',
+    genres: 'Genre', moods: 'Mood', key: 'Key', tempo: 'Tempo', tempo_fit: 'Tempo check',
+    one_tempo: (fit, sure) => `One tempo, fits ${fit}% of the beats${sure ? '' : '. Not sure, check it by ear'}`,
+    more_tempos: (one, fit, sure) => `Tempo changes: one tempo fits ${one}% of the beats, this grid ${fit}%${sure ? '' : '. Not sure, check it by ear'}`, loudness: 'Loudness', peak: 'True peak',
     meta: { album: 'Album', year: 'Year', label: 'Label', catalog: 'Catalog number', isrc: 'ISRC', mix: 'Mix', remixer: 'Remixer' },
     check: { decode: 'File is intact', duration: 'Length', acoustid: 'Fingerprint', reference: "Matches the link's audio", spectrum: 'Real quality', identity: 'Right song' },
   },
@@ -77,6 +81,7 @@ export const TEXT = {
     device: 'Runs on', devices: { auto: 'Graphics card if possible', cpu: 'Processor only' },
     keys: ['Music databases', 'Free keys that improve song checks, genres and cover art. All optional.'],
     acoustid: 'AcoustID key', lastfm: 'Last.fm key', discogs: 'Discogs token',
+    ai: 'Ask Claude about unclear YouTube titles', ai_sub: 'Only when the title can\'t be matched. Needs Claude Code, logged in.',
     setup: ["What's installed", 'Anything missing is added by running Setup.bat again.'], get_models: 'Download genre and mood models',
     ready: 'Ready', missing: 'Missing',
     rows: {

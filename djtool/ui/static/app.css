@@ -71,7 +71,7 @@ input[type=range] { width: 100px; padding: 0; border: 0; background: none; accen
 #query { flex: 1; border-right: 0; }
 
 .table { flex: 1; min-height: 0; display: flex; flex-direction: column; border-top: 1px solid var(--line); background: var(--panel); }
-.row { display: grid; grid-template-columns: minmax(160px, 3fr) minmax(120px, 2fr) 74px 64px 66px 52px minmax(90px, 1.2fr) 56px 56px 84px; align-items: center; height: var(--row); padding: 0 10px; }
+.row { display: grid; grid-template-columns: minmax(160px, 3fr) minmax(120px, 2fr) 74px 64px 66px 52px minmax(90px, 1.2fr) 88px 56px 56px 84px; align-items: center; height: var(--row); padding: 0 10px; }
 .row > * { padding: 0 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .num { text-align: right; font-variant-numeric: tabular-nums; }
 .head { flex: none; border-bottom: 1px solid var(--line); padding-right: 20px; }
@@ -88,6 +88,7 @@ input[type=range] { width: 100px; padding: 0; border: 0; background: none; accen
 .rows .row[aria-selected=true] { background: #1f4578; }
 .rows .artist, .rows .dim { color: var(--ink-2); }
 .rows [aria-selected=true] .artist, .rows [aria-selected=true] .dim { color: #d3e0f2; }
+.rows .row .fake, .rows .row[aria-selected=true] .fake { color: #ff9a8c; font-weight: 600; }
 .keyed::before { content: ""; display: inline-block; width: 8px; height: 8px; margin-right: 5px; background: oklch(.75 .14 var(--k)); }
 .keyed:empty::before { display: none; }
 .empty { position: absolute; inset: 40px 0 auto; text-align: center; color: var(--ink-2); line-height: 1.6; }
@@ -144,7 +145,7 @@ input[type=range] { width: 100px; padding: 0; border: 0; background: none; accen
 
 @media (max-width: 1180px) { .keys { display: none; } }
 @media (max-width: 980px) {
-  .row { grid-template-columns: minmax(140px, 3fr) minmax(100px, 2fr) 66px 58px 62px 56px; }
+  .row { grid-template-columns: minmax(140px, 3fr) minmax(100px, 2fr) 66px 58px 62px 88px 56px; }
   .c-drops, .c-genre, .c-lufs, .c-added { display: none; }
   .facts { gap: 10px; }
 }

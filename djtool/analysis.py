@@ -14,7 +14,8 @@ from . import dbtags, energy, loudness, metadata
 from . import keys as K
 from .models import Analysis, KeyRegion, Section
 from .probe import probe, to_wav
-from .tempo import build_grid
+from .tempo import attacks, bar_lines, build_grid
+from .verify import quality
 from .util import Cancelled, check_cancelled, file_id, log, progress, read_json, write_json
 
 LABELS = {"intro": "Intro", "outro": "Outro", "break": "Break", "bridge": "Bridge",
@@ -41,15 +42,14 @@ def all_stored(cfg) -> list[Analysis]:
 
 # ------------------------------------------------------------- sections ---
 
-def _snap(t: float, grid: np.ndarray, max_dist: float) -> float:
-    if len(grid) == 0:
-        return t
-    i = int(np.argmin(np.abs(grid - t)))
-    return float(grid[i]) if abs(grid[i] - t) <= max_dist else t
+def _snap(t: float, bars: np.ndarray) -> float:
+    """The nearest bar line of the grid."""
+    return float(bars[int(np.argmin(np.abs(bars - t)))]) if len(bars) else t
 
 
-def sections_from_allin1(segments: list[dict], downbeats: list[float], duration: float) -> list[Section]:
-    db = np.asarray(downbeats)
+def sections_from_allin1(segments: list[dict], bars, duration: float) -> list[Section]:
+    """Sections always start on a bar line, so cues and loops set there are in time."""
+    db = np.asarray(bars)
     beat_len = float(np.median(np.diff(db))) / 4 if len(db) > 2 else 0.5
     out: list[Section] = []
     counts: Counter = Counter()
@@ -57,10 +57,12 @@ def sections_from_allin1(segments: list[dict], downbeats: list[float], duration:
         lab = seg.get("label", "")
         if lab in ("start", "end"):
             continue
-        s = _snap(float(seg["start"]), db, beat_len * 1.5)
-        e = _snap(float(seg["end"]), db, beat_len * 1.5)
-        if e - s < beat_len * 8 and out:              # shorter than 2 bars: merge into previous
-            out[-1].end = e
+        s = _snap(float(seg["start"]), db)
+        e = _snap(float(seg["end"]), db)
+        if e - s < beat_len * 8 - 0.01 and out:       # shorter than 2 bars: merge into previous
+            out[-1].end = round(max(e, out[-1].end), 3)
+            continue
+        if e <= s:
             continue
         name = LABELS.get(lab, lab.title() or "Part")
         counts[name] += 1
@@ -77,12 +79,13 @@ def sections_from_allin1(segments: list[dict], downbeats: list[float], duration:
     return out
 
 
-def sections_from_phrases(downbeats: list[float], duration: float, bars: int) -> list[Section]:
+def sections_from_phrases(downbeats: list[float], duration: float, bars: int, first: float = 0.0) -> list[Section]:
+    """Blocks of `bars` bars, counted from the first beat (`first`), not from silence before it."""
     db = list(downbeats)
     if not db:
         return [Section(0.0, duration, "Track")]
-    starts = [0.0] + db[bars::bars] if db[0] > 1.0 else db[::bars]
-    starts = sorted(set(round(s, 3) for s in starts))
+    counted = [d for d in db if d >= first - 0.05] or db
+    starts = sorted({round(s, 3) for s in [db[0], *counted[bars::bars]]})
     ends = starts[1:] + [duration]
     return [Section(s, e, f"Phrase {i + 1}") for i, (s, e) in enumerate(zip(starts, ends))]
 
@@ -163,11 +166,12 @@ def analyze(path: Path, cfg, identity: dict | None = None, artist: str = "", tit
                    identity=dict(identity or {}))
     work = Path(tempfile.mkdtemp(prefix="djtool-"))
     # the slow steps run side by side; Essentia stays on one thread
-    side = ThreadPoolExecutor(2)
+    side = ThreadPoolExecutor(3)
     try:
         wav = to_wav(path, work / "track.wav", sr=44100, cfg=cfg)
 
         loud = side.submit(loudness.measure, path, cfg)
+        real = side.submit(quality, path, info, cfg)
         essentia = B.has_essentia()
         want = a["sections"] == "allin1"
         helper = side.submit(B.sections.find, wav, cfg, want, a["beats"])
@@ -184,27 +188,33 @@ def analyze(path: Path, cfg, identity: dict | None = None, artist: str = "", tit
                 allin = B.sections.find(wav, cfg, want, "allin1")
         if not allin.get("beats"):
             raise RuntimeError("No beats found (is Beat This! or All-In-One installed?)")
+        audio = read_mono(wav)
         beats, downbeats = allin["beats"], allin["downbeats"]
         res.backends["beats"] = allin["beats_by"]
 
-        markers, summ = build_grid(beats, downbeats, a["bpm_range"], a["tempo_tolerance"], a["round_bpm"])
-        res.grid, res.beats, res.downbeats = markers, [round(b, 4) for b in summ.get("beats", beats)], \
-            [round(d, 4) for d in downbeats]
+        markers, summ = build_grid(beats, downbeats, a["bpm_range"], a["tempo_tolerance"], a["round_bpm"],
+                                   attack=attacks(audio, 44100))
+        res.grid, res.beats = markers, [round(b, 4) for b in summ.get("beats", beats)]
+        res.downbeats = [round(float(d), 4) for d in (bar_lines(markers, info.duration) if markers else downbeats)]
         res.bpm, res.bpm_min, res.bpm_max = summ["bpm"], summ["bpm_min"], summ["bpm_max"]
-        res.variable_tempo = summ["variable"]
+        res.variable_tempo, res.tempo = summ["variable"], summ.get("confidence", {})
         log.info("  tempo: %.2f BPM%s", res.bpm,
                  f" (varies {res.bpm_min:.1f}-{res.bpm_max:.1f}, {len(markers)} markers)" if res.variable_tempo else "")
+        if res.tempo:
+            log.info("  one tempo explains %.0f%% of the beats, this grid %.0f%%%s", res.tempo["one"] * 100, res.tempo["chosen"] * 100,
+                     "" if res.tempo["sure"] else " - not sure, check it by ear")
 
         if allin.get("segments"):
             res.sections = sections_from_allin1(allin["segments"], res.downbeats, info.duration)
             res.backends["sections"] = "allin1"
         else:
-            res.sections = sections_from_phrases(res.downbeats, info.duration, a["phrase_bars"])
+            res.sections = sections_from_phrases(res.downbeats, info.duration, a["phrase_bars"],
+                                                 markers[0].time if markers else 0.0)
             res.backends["sections"] = "phrases"
 
         # energy per section + drops (also names plain phrases: Intro/Build/Drop/Break/Outro)
         try:
-            rms_db, bass_db, fps = energy.frame_features(read_mono(wav), 44100)
+            rms_db, bass_db, fps = energy.frame_features(audio, 44100)
             e = cfg["energy"]
             bar = 240.0 / res.bpm if res.bpm else 2.0
             times = energy.find_drop_times(res.downbeats, rms_db, bass_db, fps,
@@ -247,6 +257,12 @@ def analyze(path: Path, cfg, identity: dict | None = None, artist: str = "", tit
             log.info("  loudness: %.1f LUFS, peak %.1f dBTP", res.loudness["lufs"], res.loudness["true_peak_db"])
         except Exception as ex:  # noqa: BLE001
             log.warning("  loudness failed: %s", ex)
+        try:
+            res.quality = _result(real)
+            if res.quality["fake"]:
+                log.warning("  quality: only %s%% of the sound is there, probably a fake lossless file", res.quality["score"])
+        except Exception as ex:  # noqa: BLE001
+            log.warning("  quality check failed: %s", ex)
     except Cancelled:
         B.sections.close()                               # don't wait minutes for a step nobody needs anymore
         raise

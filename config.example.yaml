@@ -39,6 +39,7 @@ metadata:
 databases:                               # all free and optional, but recommended
   acoustid_key: ""                       # https://acoustid.org/new-application
   lastfm_key: ""                         # https://www.last.fm/api/account/create
+  ai_lookup: true                        # unclear YouTube titles: ask Claude, which may search the web (needs Claude Code, logged in)
   discogs_token: ""                      # https://www.discogs.com/settings/developers
 
 tags:

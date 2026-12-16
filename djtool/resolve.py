@@ -58,6 +58,11 @@ def _resolve_ytdlp(url: str, cfg) -> Reference:
     if not exe:
         raise RuntimeError("yt-dlp is needed for links. Run setup again.")
     data = json.loads(run([exe, "-J", "--no-playlist", "--no-warnings", url], timeout=120).stdout)
+    if (data.get("extractor_key") or "").lower().startswith("youtube"):
+        from .identify import identify
+        artist, title = identify(data, cfg)
+        return Reference(query=url, artist=artist, title=title, duration=data.get("duration"),
+                         source_url=url, audio_url=url, album=data.get("album") or "")
     artist = data.get("artist") or data.get("creator") or ""
     title = data.get("track") or ""
     if not title:

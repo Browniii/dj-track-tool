@@ -181,6 +181,39 @@ def test_traktor_location():
 
 
 @pytest.mark.skipif(os.name == "nt", reason="WSL paths only exist on Linux")
+def test_sections_always_start_on_a_bar():
+    from djtool.analysis import sections_from_allin1, sections_from_phrases
+    from djtool.tempo import bar_lines
+    beats, db = make_beats([(126.0, 600)])
+    grid, _ = build_grid(beats, db)
+    end = float(beats[-1]) + 3
+    bars = bar_lines(grid, end)
+    assert bars[0] < 60 / 126 * 4 and end - bars[-1] <= 60 / 126 * 4 + 0.01
+    raw = [0, 14.7, 46.1, 47.0, 93.3, 170.9, end]                      # 46.1-47.0 is too short to be a section
+    segs = [{"start": a, "end": b, "label": "verse"} for a, b in zip(raw, raw[1:])]
+    for secs in (sections_from_allin1(segs, bars, end), sections_from_phrases(bars, end, 16, grid[0].time)):
+        assert all(np.min(np.abs(bars - s.start)) < 0.002 for s in secs)
+        assert all(a.end == b.start for a, b in zip(secs, secs[1:])) and secs[-1].end == end
+        assert all(s.end - s.start > 3.7 for s in secs)
+
+
+def test_steady_grid_survives_a_bad_breakdown():
+    """The tracker drifts off and adds beats in the middle; one tempo still explains the track."""
+    beats, db = make_beats([(140.0, 480)])
+    mid = beats[200:260] + np.linspace(0, 0.2, 60)
+    messy = np.sort(np.concatenate([beats[:200], mid, beats[260:], mid[::4] + 0.1]))
+    grid, s = build_grid(messy, db)
+    assert len(grid) == 1 and s["bpm"] == 140.0
+    assert abs((grid[0].time - beats[0] + 0.2) % (60 / 140) - 0.2) < 0.01
+
+
+def test_tempo_jump_gives_two_parts():
+    beats, db = make_beats([(128.0, 160), (140.0, 160)])
+    grid, s = build_grid(beats, db)
+    assert [m.bpm for m in grid if m.bpm in (128.0, 140.0)] == [128.0, 140.0] and len(grid) <= 3
+    assert s["variable"] and s["confidence"]["one"] < 0.8 < s["confidence"]["chosen"]
+
+
 def test_windows_path_conversion():
     from djtool.util import to_local_path, to_windows_path
     assert to_windows_path("/mnt/d/Music/a b.mp3") == r"D:\Music\a b.mp3"

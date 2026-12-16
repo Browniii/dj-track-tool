@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import itertools
 import logging
+import os
 import queue
 import tempfile
 import threading
@@ -269,6 +270,20 @@ class Runner:
                 job.checks = [c for c in rep.to_dict()["checks"] if ref or c["name"] in ("decode", "spectrum")]
                 if not rep.ok:
                     job.error = "This file has a problem: " + next(c.detail for c in rep.checks if c.status == "fail")
+                self._keep_quality(f, cfg)
+
+    def _keep_quality(self, path: Path, cfg) -> None:
+        """The check also updates the song list."""
+        from ..analysis import load_stored, store_path
+        from ..probe import probe
+        from ..verify import quality
+        a = load_stored(cfg, path)
+        if a:
+            a.quality = quality(path, probe(path, cfg), cfg)
+            added = store_path(cfg, path).stat().st_mtime
+            write_json(store_path(cfg, path), a.to_dict(), indent=None)
+            os.utime(store_path(cfg, path), (added, added))      # it keeps its place in the list
+            self.publish({"type": "track", "track": library.add(cfg, a)})
 
     def _do_export(self, job: Job, cfg) -> None:
         from ..analysis import all_stored

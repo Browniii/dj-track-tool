@@ -72,6 +72,8 @@ DEFAULTS: dict = {
         "acoustid_key": "",                  # free: https://acoustid.org/new-application
         "lastfm_key": "",                    # free: https://www.last.fm/api/account/create
         "discogs_token": "",                 # free: https://www.discogs.com/settings/developers
+        "ai_lookup": True,                   # unclear YouTube titles: ask Claude (needs Claude Code, logged in)
+        "ai_model": "haiku",
         "user_agent": "DJTrackTool/0.1 ( https://github.com/ )",
     },
 

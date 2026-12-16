@@ -128,6 +128,16 @@ def spectrum_score(path: Path, cfg) -> int | None:
     return int(m.group(1)) if m else None
 
 
+def quality(path: Path, info: AudioInfo, cfg) -> dict:
+    """What the song list shows. Only lossless files can be fake: an MP3 doesn't claim to be more than it is."""
+    q = {"lossless": info.lossless, "kbps": info.kbps, "score": None, "fake": None}
+    if info.lossless:
+        q["score"] = spectrum_score(path, cfg)
+        if q["score"] is not None:
+            q["fake"] = q["score"] < cfg["verify"]["min_spectrum_score"]
+    return q
+
+
 # ------------------------------------------------------------------- main ---
 
 def verify(path: Path, ref: Reference | None, cfg, reference_audio: Path | None = None,

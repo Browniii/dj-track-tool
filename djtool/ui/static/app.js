@@ -28,7 +28,7 @@ const idle = fn => { let due; return () => { due ??= requestAnimationFrame(() =>
 const media = (id, part) => `/api/track/${id}/${part}?t=${encodeURIComponent(token)}`;
 const keyText = k => k?.[S.notation] || '';
 const bpmText = t => t.variable && Math.round(t.bpm_min) !== Math.round(t.bpm_max)
-  ? `${Math.round(t.bpm_min)}–${Math.round(t.bpm_max)}` : String(Math.round(t.bpm * 10) / 10);
+  ? `${Math.round(t.bpm_min)}–${Math.round(t.bpm_max)}` : `${Math.round(t.bpm * 10) / 10}${t.tempo_sure === false ? ' ?' : ''}`;
 const hueOf = camelot => camelot ? (parseInt(camelot) * 30 + 25) % 360 : 0;     // one step round the wheel = 30 degrees
 
 async function api(path, body) {
@@ -202,15 +202,16 @@ new ResizeObserver(idle(() => { wave.draw(); showTime(); })).observe($('overview
 // Only the rows on screen exist in the page, so 50 or 50,000 tracks feel the same.
 const ROW = 32, rows = $('rows'), pool = [];
 const names = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' }), date = new Intl.DateTimeFormat(undefined, { dateStyle: 'short' });
-const COLS = [['title', 'title'], ['artist', 'artist'], ['bpm', 'bpm', 1], ['key', 'key'], ['energy', 'energy'], ['drops', 'drops', 1], ['genre', 'genre'],
+const COLS = [['title', 'title'], ['artist', 'artist'], ['bpm', 'bpm', 1], ['key', 'key'], ['energy', 'energy'], ['drops', 'drops', 1], ['genre', 'genre'], ['quality', 'quality'],
   ['lufs', 'lufs', 1], ['length', 'duration', 1], ['added', 'added', 1]];
-const DIM = ['artist', 'genre', 'lufs', 'added', 'drops'];
+const DIM = ['artist', 'genre', 'quality', 'lufs', 'added', 'drops'];
 const keyOrder = t => t.key.camelot ? parseInt(t.key.camelot) * 2 + (t.key.camelot.endsWith('B') ? 1 : 0) : 99;
-const number = { bpm: t => t.bpm, key: keyOrder, energy: t => t.energy_score, drops: t => t.drops, lufs: t => t.lufs ?? -99, duration: t => t.duration, added: t => t.added };
-const words = { title: t => t.title, artist: t => t.artist, genre: t => t.genres[0] || '￿' };
+const qualityText = t => t.fake ? TEXT.fake(t.format) : t.lossless || !t.kbps ? t.format : `${t.format} ${t.kbps}`;
+const number = { quality: t => t.fake ? -1 : t.lossless ? 1e6 : t.kbps, bpm: t => t.bpm, key: keyOrder, energy: t => t.energy_score, drops: t => t.drops, lufs: t => t.lufs ?? -99, duration: t => t.duration, added: t => t.added };
+const words = { title: t => t.title, artist: t => t.artist, genre: t => t.genres.join(', ') || '￿' };
 
 function remember(t) {                                                  // the searchable text is made once, not on every key press
-  t.text = `${t.artist} ${t.title} ${t.genres.join(' ')} ${t.moods.join(' ')} ${t.key.camelot} ${t.key.musical}`.toLowerCase();
+  t.text = `${t.artist} ${t.title} ${t.genres.join(' ')} ${t.moods.join(' ')} ${t.key.camelot} ${t.key.musical} ${qualityText(t)}`.toLowerCase();
   S.byId.set(t.id, t);
   return t;
 }
@@ -277,8 +278,11 @@ const drawRows = idle(() => {
       n.track = t;
       n.cells[0].lastChild.textContent = t.title;
       n.cells[0].firstChild.src = NO_ART;
-      const texts = [null, t.artist, bpmText(t), null, t.energy, t.drops || '', t.genres[0] || '', t.lufs?.toFixed(1) ?? '', mmss(t.duration), date.format(t.added * 1000)];
+      const texts = [null, t.artist, bpmText(t), null, t.energy, t.drops || '', t.genres.join(', '), qualityText(t), t.lufs?.toFixed(1) ?? '', mmss(t.duration), date.format(t.added * 1000)];
       texts.forEach((v, k) => { if (v !== null) n.cells[k].textContent = v; });
+      n.cells[6].title = t.genres.join(', ');
+      n.cells[7].classList.toggle('fake', !!t.fake);
+      n.cells[7].title = t.fake ? TEXT.fake_hint : '';
       const key = n.cells[3].firstChild;
       key.textContent = keyText(t.key);
       key.style.setProperty('--k', hueOf(t.key.camelot));
@@ -572,6 +576,7 @@ const openDetails = guard(async id => {
     el('img', { class: 'big-cover', alt: '', src: media(id, 'art'), onerror: e => e.target.remove() }),
     group([t.title, t.artist], facts([
       [D.tempo, t.variable ? `${t.bpm_min.toFixed(1)} to ${t.bpm_max.toFixed(1)} BPM` : `${t.bpm.toFixed(2)} BPM`],
+      [D.tempo_fit, t.tempo?.chosen && (t.grid.length > 1 ? D.more_tempos(Math.round(t.tempo.one * 100), Math.round(t.tempo.chosen * 100), t.tempo.sure) : D.one_tempo(Math.round(t.tempo.chosen * 100), t.tempo.sure))],
       [D.key, t.key_regions.length > 1 ? t.key_regions.map(r => `${keyText(r.key)} from ${mmss(r.start)}`).join(', ') : keyText(t.key)],
       [D.genres, t.genres.join(', ')], [D.moods, t.moods.join(', ')],
       [D.loudness, t.lufs != null && `${t.lufs.toFixed(1)} LUFS`],
@@ -579,7 +584,7 @@ const openDetails = guard(async id => {
       ...Object.entries(D.meta).map(([k, name]) => [name, t.meta[k] && String(t.meta[k])])])),
     t.checks.length > 0 && group([D.checks, ''],
       ...t.checks.map(c => status(D.check[c.name] || c.name, { pass: 'ok', fail: 'bad', warn: 'warn' }[c.status] || '', c.detail, true))),
-    group([D.file, ''], facts([[D.format, t.format], [D.path, t.path], [D.source, t.source]])),
+    group([D.file, ''], facts([[D.format, qualityText(t)], [D.real, t.lossless && (t.fake == null ? D.real_unknown : t.fake ? D.real_fake : D.real_ok)], [D.path, t.path], [D.source, t.source]])),
   ], [
     el('button', { class: 'btn', onclick: guard(() => api(`track/${t.id}/reveal`, {})) }, D.explorer),
     el('button', { class: 'btn', onclick: act({ kind: 'check' }) }, D.quality),
@@ -641,7 +646,7 @@ const openSettings = guard(async () => {
     group(T.tags, choice('tags.key_notation', T.notation, T.notations), flag('tags.cover_art', T.cover),
       flag('tags.write_replaygain', T.gain, T.gain_sub), flag('metadata.rename_files', T.rename, T.rename_sub)),
     group(T.analysis, choice('analysis.sections', T.sections, T.section_kinds), choice('analysis.device', T.device, T.devices)),
-    group(T.keys, text('databases.acoustid_key', T.acoustid), text('databases.lastfm_key', T.lastfm), text('databases.discogs_token', T.discogs)),
+    group(T.keys, text('databases.acoustid_key', T.acoustid), text('databases.lastfm_key', T.lastfm), text('databases.discogs_token', T.discogs), flag('databases.ai_lookup', T.ai, T.ai_sub)),
     group(T.setup, ...tools.map(r => status(T.rows[r.name] || r.name, r.ok ? 'ok' : 'bad', r.ok ? T.ready : T.missing)),
       has('essentia') && !has('genre/mood models') && button(T.get_models, job({ kind: 'models' }))),
   ], [save]);

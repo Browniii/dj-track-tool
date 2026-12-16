@@ -63,7 +63,9 @@ class Analysis:
     loudness: dict = field(default_factory=dict)      # lufs, true_peak_db, lra, rg_gain_db, rg_peak
     meta: dict = field(default_factory=dict)          # cleaned artist/title/mix/remixer/album/year/label/...
     backends: dict = field(default_factory=dict)      # which tool produced each field
-    version: int = 2
+    tempo: dict = field(default_factory=dict)         # one: share of beats one tempo explains, chosen: share the grid explains, sure
+    quality: dict = field(default_factory=dict)       # lossless, kbps, score, fake (None = not checked)
+    version: int = 3
 
     def to_dict(self) -> dict:
         return asdict(self)
