@@ -114,7 +114,12 @@ def add(cfg, a: Analysis) -> dict:
     """Put a track that was just analyzed into the index; returns its row."""
     from ..analysis import store_path
     f = store_path(cfg, Path(a.path))
+    thumb_path(cfg, f.stem).unlink(missing_ok=True)      # its cover may have changed
     return _library(cfg).put(f.stem, a, f.stat().st_mtime)
+
+
+def thumb_path(cfg, tid: str) -> Path:
+    return cfg.library / "thumbs" / f"{tid}.jpg"
 
 
 def save(cfg) -> None:

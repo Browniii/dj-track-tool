@@ -44,6 +44,7 @@ class App:
         self.runner = Runner(config_path)
         self.hosts = {f"127.0.0.1:{port}", f"localhost:{port}"}
         self._convert_lock = threading.Lock()
+        self._thumb_slots = threading.Semaphore(4)
 
     @property
     def cfg(self):
@@ -80,6 +81,20 @@ class App:
             if f.exists():
                 return f.read_bytes(), mime
         return None
+
+    def thumb(self, tid: str) -> bytes:
+        """Small square cover for the list, made once. Empty when there is no artwork."""
+        f = library.thumb_path(self.cfg, tid)
+        if not f.exists():
+            with self._thumb_slots:
+                art, small = self.art(tid), b""
+                if art:
+                    small = subprocess.run([require("ffmpeg", self.cfg["tools"].get("ffmpeg")), "-v", "error", "-i", "pipe:0",
+                                            "-frames:v", "1", "-vf", "scale=96:96:force_original_aspect_ratio=increase,crop=96:96",
+                                            "-q:v", "4", "-f", "mjpeg", "pipe:1"], input=art[0], capture_output=True, timeout=30).stdout
+                f.parent.mkdir(parents=True, exist_ok=True)
+                f.write_bytes(small)
+        return f.read_bytes()
 
     def audio(self, tid: str) -> Path:
         """A file the browser can play. AIFF/ALAC are converted once and cached."""
@@ -275,7 +290,7 @@ class Handler(BaseHTTPRequestHandler):
         if m:
             job = app.runner.jobs.get(int(m.group(1)))
             return self._json({"lines": job.lines if job else []})
-        m = re.match(r"^/api/track/([0-9a-f]{16})(?:/(waveform|audio|art))?$", path)
+        m = re.match(r"^/api/track/([0-9a-f]{16})(?:/(waveform|audio|art|thumb))?$", path)
         if not m:
             raise HttpError(404, "Not found.")
         tid, part = m.groups()
@@ -283,6 +298,9 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(waveform.get(Path(app.track(tid).path), app.cfg), "application/octet-stream")
         if part == "audio":
             return self._file(app.audio(tid))
+        if part == "thumb":                                # the address changes when the track is analyzed again
+            small = app.thumb(tid)
+            return self._send(small, "image/jpeg", 200 if small else 204, headers={"Cache-Control": "max-age=604800"})
         if part == "art":
             art = app.art(tid)
             if not art:

@@ -149,6 +149,7 @@ The Engine blobs follow [libdjinterop](https://github.com/xsco/libdjinterop) and
 ## Notes
 
 - Essentia's models are CC BY-NC-SA (non-commercial use).
+- Soulseek allows one connection per account. Quit Nicotine+ or SoulseekQt before downloading, or give this app its own account.
 - Only download music you have the right to.
 - Speed: about 12 to 15 seconds a song with an NVIDIA graphics card (measured on an RTX 4070 Ti), so 4,000 songs take roughly 15 hours. Without one, finding sections takes about 3 minutes a song; *Settings → Sections → 16-bar blocks* skips that step. Setup picks the right version by itself.
 - Tests (inside WSL, from the project folder): `~/.djtool/venv/bin/pytest tests`

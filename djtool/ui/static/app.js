@@ -147,6 +147,8 @@ const select = guard(async (id, { reload = false, autoplay = false } = {}) => {
   localStorage.track = id;
   document.title = `${track.artist ? `${track.artist} - ` : ''}${track.title}`;
   $('title').textContent = track.title;
+  $('cover').hidden = false;
+  showCover($('cover'), S.byId.get(id) || track);
   $('byline').textContent = track.artist || TEXT.unknown_artist;
   const keys = track.key_regions.map(r => keyText(r.key)).filter((k, i, a) => k && k !== a[i - 1]);
   const info = {
@@ -185,6 +187,7 @@ function blank() {
   audio.pause();
   audio.removeAttribute('src');
   $('title').textContent = TEXT.blank_title;
+  $('cover').hidden = true;
   $('byline').textContent = TEXT.blank_line;
   $('drop').textContent = TEXT.next_drop;
   $('clock').textContent = '';
@@ -197,7 +200,7 @@ new ResizeObserver(idle(() => { wave.draw(); showTime(); })).observe($('overview
 
 // ---- library -------------------------------------------------------------
 // Only the rows on screen exist in the page, so 50 or 50,000 tracks feel the same.
-const ROW = 28, rows = $('rows'), pool = [];
+const ROW = 32, rows = $('rows'), pool = [];
 const names = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' }), date = new Intl.DateTimeFormat(undefined, { dateStyle: 'short' });
 const COLS = [['title', 'title'], ['artist', 'artist'], ['bpm', 'bpm', 1], ['key', 'key'], ['energy', 'energy'], ['drops', 'drops', 1], ['genre', 'genre'],
   ['lufs', 'lufs', 1], ['length', 'duration', 1], ['added', 'added', 1]];
@@ -241,9 +244,22 @@ function refresh({ top = false } = {}) {
   drawRows();
 }
 
+const NO_ART = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7', noArt = new Set();
+const cover = t => `${media(t.id, 'thumb')}&v=${t.added}`;
+function showCover(img, t) {
+  const url = cover(t);
+  if (noArt.has(url)) return img.src = NO_ART;
+  img.onerror = () => { noArt.add(url); img.onerror = null; img.src = NO_ART; };
+  img.src = url;
+}
+let thumbTimer;
+function drawThumbs() {
+  for (const n of pool) if (!n.hidden && n.track && n.cells[0].firstChild.src === NO_ART) showCover(n.cells[0].firstChild, n.track);
+}
+
 function makeRow() {
   const n = el('div', { class: 'row', role: 'option' }, ...COLS.map(([name, , num]) =>
-    el('div', { class: `c-${name}${num ? ' num' : ''}${DIM.includes(name) ? ' dim' : ''}` }, name === 'key' && el('span', { class: 'keyed' }))));
+    el('div', { class: `c-${name}${num ? ' num' : ''}${DIM.includes(name) ? ' dim' : ''}` }, ...(name === 'key' ? [el('span', { class: 'keyed' })] : name === 'title' ? [el('img', { class: 'thumb', alt: '' }), el('span')] : []))));
   n.cells = [...n.children];
   pool.push(n);
   rows.append(n);
@@ -259,7 +275,9 @@ const drawRows = idle(() => {
     if (n.index !== i) { n.index = i; n.style.transform = `translateY(${i * ROW}px)`; n.classList.toggle('odd', i % 2 === 1); }
     if (n.track !== t) {
       n.track = t;
-      const texts = [t.title, t.artist, bpmText(t), null, t.energy, t.drops || '', t.genres[0] || '', t.lufs?.toFixed(1) ?? '', mmss(t.duration), date.format(t.added * 1000)];
+      n.cells[0].lastChild.textContent = t.title;
+      n.cells[0].firstChild.src = NO_ART;
+      const texts = [null, t.artist, bpmText(t), null, t.energy, t.drops || '', t.genres[0] || '', t.lufs?.toFixed(1) ?? '', mmss(t.duration), date.format(t.added * 1000)];
       texts.forEach((v, k) => { if (v !== null) n.cells[k].textContent = v; });
       const key = n.cells[3].firstChild;
       key.textContent = keyText(t.key);
@@ -267,6 +285,8 @@ const drawRows = idle(() => {
     }
     n.ariaSelected = String(t.id === S.picked);
   });
+  clearTimeout(thumbTimer);                                             // covers load when scrolling pauses, so they never slow it down
+  thumbTimer = setTimeout(drawThumbs, 90);
 });
 rows.addEventListener('scroll', drawRows, { passive: true });
 new ResizeObserver(drawRows).observe(rows);
@@ -549,6 +569,7 @@ const openDetails = guard(async id => {
   const t = S.current?.id === id ? S.current : await api(`track/${id}`), D = TEXT.d;
   const act = body => guard(async () => { await api('jobs', { track: t.id, ...body }); closeSheet(); });
   openSheet('details', D.title, [
+    el('img', { class: 'big-cover', alt: '', src: media(id, 'art'), onerror: e => e.target.remove() }),
     group([t.title, t.artist], facts([
       [D.tempo, t.variable ? `${t.bpm_min.toFixed(1)} to ${t.bpm_max.toFixed(1)} BPM` : `${t.bpm.toFixed(2)} BPM`],
       [D.key, t.key_regions.length > 1 ? t.key_regions.map(r => `${keyText(r.key)} from ${mmss(r.start)}`).join(', ') : keyText(t.key)],

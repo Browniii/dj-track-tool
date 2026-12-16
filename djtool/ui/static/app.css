@@ -2,7 +2,7 @@
 :root {
   --bg: #15171a; --panel: #1c1f23; --raise: #282c32; --raise-2: #343941; --line: #30353c;
   --ink: #eceef1; --ink-2: #a3aab4; --accent: #3d8bfd; --accent-ink: #fff; --drop: #ff8a3d; --bad: #ff7a6b; --ok: #58c98b;
-  --row: 28px;
+  --row: 32px;
   font: 13px/1.35 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
 }
 * { box-sizing: border-box; margin: 0; }
@@ -34,6 +34,12 @@ input[type=range] { width: 100px; padding: 0; border: 0; background: none; accen
 #app { height: 100%; display: flex; flex-direction: column; }
 .deck { background: var(--panel); border-bottom: 1px solid var(--line); flex: none; }
 .player { display: flex; align-items: center; gap: 6px; padding: 8px 10px; }
+.cover { flex: none; width: 48px; height: 48px; background: var(--raise); }
+.cover img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.big-cover { display: block; width: 220px; height: 220px; object-fit: cover; margin: 12px 0 0; background: var(--raise); }
+.rows .c-title { display: flex; align-items: center; gap: 9px; }
+.rows .c-title span { overflow: hidden; text-overflow: ellipsis; }
+.thumb { flex: none; width: 26px; height: 26px; background: var(--raise); }
 .names { flex: 1; min-width: 0; padding: 0 8px; }
 .names h1 { font-size: 15px; line-height: 18px; }
 .names p { color: var(--ink-2); }

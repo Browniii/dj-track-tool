@@ -236,3 +236,38 @@ def test_sockseek_3_json(indent):
     got = parse_candidates(text)
     assert [(c.username, c.ext, c.length, c.bitrate) for c in got] == [("dj_one", "flac", 245, 0), ("dj_two", "mp3", 245, 320)]
     assert got[0].link == "slsk://dj_one/@@music/A - B.flac"
+
+
+def test_soulseek_failures_are_explained(monkeypatch, tmp_path):
+    from djtool import soulseek
+    from djtool.models import Reference
+    monkeypatch.setattr(soulseek, "other_client", lambda: "Nicotine+")
+    monkeypatch.setattr(soulseek, "require", lambda *a: "sockseek")
+    cfg = {"soulseek": {"username": "u", "password": "p", "preferred_formats": ["flac"], "length_tolerance": 3,
+                        "search_timeout": 30, "max_candidates": 8, "sockseek_path": ""}}
+    log_text = {"v": "[debug] [soulseek] Logged in as u\n0 results found"}
+
+    def fake(cmd, **kw):
+        Path(cmd[cmd.index("--log-file") + 1]).write_text(log_text["v"])
+        return type("P", (), {"stdout": "[]\n", "stderr": "", "returncode": 1})
+
+    monkeypatch.setattr(soulseek, "run", fake)
+
+    def why():
+        with pytest.raises(soulseek.NothingFound) as e:
+            soulseek.search(Reference(query="x", title="x"), cfg)
+        return str(e.value)
+    assert "Nicotine+" in why()
+    monkeypatch.setattr(soulseek, "other_client", lambda: "")
+    assert "Nobody" in why()
+    log_text["v"] = "Login failed: INVALIDPASS"
+    assert "login" in why()
+    log_text["v"] = "timeout"
+    assert "connect" in why()
+
+
+def test_leading_track_number_is_not_the_artist():
+    from djtool.resolve import split_artist_title
+    assert split_artist_title("01 - yuta imai - breakthru (extended mix)") == ("yuta imai", "breakthru (extended mix)")
+    assert split_artist_title("99 - Luftballons") == ("99", "Luftballons")
+    assert split_artist_title("808 State - Pacific") == ("808 State", "Pacific")

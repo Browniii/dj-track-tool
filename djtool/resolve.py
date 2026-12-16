@@ -29,6 +29,9 @@ def clean_title(title: str) -> str:
 
 def split_artist_title(text: str) -> tuple[str, str]:
     text = clean_title(text)
+    numbered = re.match(r"^\d{1,3}\s*[-.)]\s+(.* [-–—]+ .*)$", text.strip())
+    if numbered:                                         # "01 - Artist - Title", copied from a file name
+        text = numbered[1]
     for sep in (" - ", " – ", " — ", " -- "):
         if sep in text:
             a, t = text.split(sep, 1)

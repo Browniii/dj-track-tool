@@ -12,8 +12,10 @@ own top pick with our format preferences.
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
+import subprocess
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -21,8 +23,10 @@ from pathlib import Path
 from rapidfuzz import fuzz
 
 from .models import Reference
-from .util import AUDIO_EXTS, log, require, run
+from .util import AUDIO_EXTS, log, require, run, which
 
+# other programs that log in to Soulseek: Windows process name -> what people call it
+OTHER_CLIENTS = {"nicotine+.exe": "Nicotine+", "nicotine.exe": "Nicotine+", "soulseekqt.exe": "SoulseekQt", "slskd.exe": "slskd"}
 LOSSLESS_EXT = {"flac", "wav", "aiff", "aif", "alac"}
 VERSION_WORDS = ["radio edit", "club mix", "a cappella", "sped up", "remix", "edit", "radio", "live", "acapella", "a cappella", "instrumental",
                  "bootleg", "cover", "karaoke", "sped up", "slowed", "nightcore", "mashup",
@@ -198,16 +202,51 @@ def rank(cands: list[Candidate], ref: Reference, cfg) -> list[Candidate]:
 
 # ------------------------------------------------------------- operations ---
 
+class NothingFound(RuntimeError):
+    """The search itself ran, but nobody answered."""
+
+
+def other_client() -> str:
+    """Name of another Soulseek program that is open on this PC, or ""."""
+    try:
+        out = run([which("tasklist.exe") or "tasklist.exe", "/FO", "CSV", "/NH"], timeout=15, check=False).stdout.lower()
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return next((name for exe, name in OTHER_CLIENTS.items() if f'"{exe}"' in out), "")
+
+
+def _why_nothing(text: str) -> str:
+    """Turn Sockseek's own log into one sentence for the user."""
+    low = text.lower()
+    if re.search(r"invalid ?pass|wrong password|login (was )?(failed|rejected)|failed to log ?in", low):
+        return "Soulseek didn't accept the login. Check the username and password in Settings."
+    if "logged in as" not in low:
+        return "Couldn't connect to Soulseek. Check your internet connection and try again."
+    client = other_client()
+    if client:
+        return (f"Soulseek sent no results, and {client} is open. Soulseek allows one connection per account, so the two "
+                f"keep cutting each other off. Quit {client} completely, then try again.")
+    return "Nobody on Soulseek is sharing this right now. Try a shorter search, or try again later."
+
+
 def search(ref: Reference, cfg) -> list[Candidate]:
     exe = _sockseek(cfg)
     q = build_query(ref)
     log.info("Searching Soulseek: %s", q)
-    proc = run([exe, q, *_auth(cfg), "--print", "json-all", "--no-write-index",
+    fd, name = tempfile.mkstemp(prefix="slsk-", suffix=".log")   # the JSON output leaves out why a search failed
+    os.close(fd)
+    proc = run([exe, q, *_auth(cfg), "--print", "json-all", "--no-write-index", "--log-file", name,
                 "--format", ",".join(cfg["soulseek"]["preferred_formats"] + ["m4a", "ogg"]),
                 "--length-tol", str(max(cfg["soulseek"]["length_tolerance"], 3) if not
                                     cfg["soulseek"].get("prefer_extended") else 600)],
                timeout=max(60, cfg["soulseek"]["search_timeout"] * 4), check=False)
+    said = Path(name).read_text(encoding="utf-8", errors="replace")
+    Path(name).unlink(missing_ok=True)
     cands = parse_candidates(proc.stdout)
+    if not cands and proc.stdout.strip() in ("", "[]"):
+        for line in said.splitlines()[-12:]:
+            log.debug("sockseek: %s", line.replace(cfg["soulseek"]["password"], "***"))
+        raise NothingFound(_why_nothing(said + proc.stderr))
     if not cands:
         log.warning("Couldn't read candidates from Sockseek (exit %s). Output tail: %s",
                     proc.returncode, (proc.stderr or proc.stdout)[-400:])
