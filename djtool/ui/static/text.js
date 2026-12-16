@@ -52,7 +52,7 @@ export const TEXT = {
 
   // details sheet
   d: {
-    title: 'Details', explorer: 'Show in Explorer', quality: 'Check quality', redo: 'Analyze again',
+    title: 'Details', explorer: 'Show in Explorer', quality: 'Check quality', redo: 'Analyze again', restore: 'Put original tags back',
     checks: 'Checks when it was downloaded', file: 'File', path: 'Location', format: 'Format', real: 'Real lossless', real_ok: 'No sign of a fake', real_fake: 'Probably fake: high frequencies are missing', real_unknown: 'Not checked', source: 'Found from',
     genres: 'Genre', moods: 'Mood', key: 'Key', tempo: 'Tempo', tempo_fit: 'Tempo check',
     one_tempo: (fit, sure) => `One tempo, fits ${fit}% of the beats${sure ? '' : '. Not sure, check it by ear'}`,

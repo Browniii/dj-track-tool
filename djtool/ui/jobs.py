@@ -16,7 +16,7 @@ from . import library
 
 ANALYZE = ["sections", "beats", "key", "genre", "loudness", "metadata", "export"]
 STAGES = {"get": ["link", "search", "download", "verify", *ANALYZE], "analyze": ANALYZE,
-          "check": ["link", "verify"], "export": ["export"], "models": ["models"]}
+          "check": ["link", "verify"], "restore": ["export"], "export": ["export"], "models": ["models"]}
 KEEP = 40                     # finished jobs to remember
 MAX_LINES = 400
 LIBRARY_EVERY = 250           # tracks between updates of the Rekordbox/Traktor/Engine files in a long job
@@ -284,6 +284,14 @@ class Runner:
             write_json(store_path(cfg, path), a.to_dict(), indent=None)
             os.utime(store_path(cfg, path), (added, added))      # it keeps its place in the list
             self.publish({"type": "track", "track": library.add(cfg, a)})
+
+    def _do_restore(self, job: Job, cfg) -> None:
+        from .. import originals
+        for p in job.args["paths"]:
+            if originals.restore(Path(p), cfg):
+                job.note = "The tags, comment and cue points from before are back in the file."
+            else:
+                job.error = "There is no saved copy of this song's original tags."
 
     def _do_export(self, job: Job, cfg) -> None:
         from ..analysis import all_stored

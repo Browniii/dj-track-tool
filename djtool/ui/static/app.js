@@ -375,6 +375,7 @@ function openMenu(t, x, y) {
     null,
     [TEXT.d.quality, job({ kind: 'check' })],
     [TEXT.d.redo, job({ kind: 'analyze', force: true })],
+    [TEXT.d.restore, job({ kind: 'restore' })],
   ];
   const menu = $('menu');
   menu.replaceChildren(...items.filter(i => i !== '').map(i => i

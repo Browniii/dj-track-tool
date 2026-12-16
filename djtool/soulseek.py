@@ -27,6 +27,9 @@ from .util import AUDIO_EXTS, log, require, run, which
 
 # other programs that log in to Soulseek: Windows process name -> what people call it
 OTHER_CLIENTS = {"nicotine+.exe": "Nicotine+", "nicotine.exe": "Nicotine+", "soulseekqt.exe": "SoulseekQt", "slskd.exe": "slskd"}
+NOBODY = "Nobody on Soulseek is sharing this right now. Try a shorter search, or try again later."
+BLOCKED = ("Soulseek accepts the login, but then nothing comes back, not even for very common words. Most likely this network "
+           "blocks Soulseek, which schools, dorms and offices often do. Trying another connection, like a phone hotspot, will tell.")
 LOSSLESS_EXT = {"flac", "wav", "aiff", "aif", "alac"}
 VERSION_WORDS = ["radio edit", "club mix", "a cappella", "sped up", "remix", "edit", "radio", "live", "acapella", "a cappella", "instrumental",
                  "bootleg", "cover", "karaoke", "sped up", "slowed", "nightcore", "mashup",
@@ -226,7 +229,15 @@ def _why_nothing(text: str) -> str:
     if client:
         return (f"Soulseek sent no results, and {client} is open. Soulseek allows one connection per account, so the two "
                 f"keep cutting each other off. Quit {client} completely, then try again.")
-    return "Nobody on Soulseek is sharing this right now. Try a shorter search, or try again later."
+    return NOBODY
+
+
+def _answers(cfg) -> bool:
+    """Does any search get results? Asks for a word that thousands of people share."""
+    out = run([_sockseek(cfg), "title=love", *_auth(cfg), "--print", "results", "-vv", "--no-write-index"],
+              timeout=60, check=False)
+    found = re.search(r"(\d+) results found", out.stdout + out.stderr)
+    return not found or int(found[1]) > 0
 
 
 def search(ref: Reference, cfg) -> list[Candidate]:
@@ -246,7 +257,8 @@ def search(ref: Reference, cfg) -> list[Candidate]:
     if not cands and proc.stdout.strip() in ("", "[]"):
         for line in said.splitlines()[-12:]:
             log.debug("sockseek: %s", line.replace(cfg["soulseek"]["password"], "***"))
-        raise NothingFound(_why_nothing(said + proc.stderr))
+        why = _why_nothing(said + proc.stderr)
+        raise NothingFound(BLOCKED if why == NOBODY and not _answers(cfg) else why)
     if not cands:
         log.warning("Couldn't read candidates from Sockseek (exit %s). Output tail: %s",
                     proc.returncode, (proc.stderr or proc.stdout)[-400:])

@@ -32,9 +32,14 @@ def _setup_logging(cfg, verbose: bool):
 
 def export_file(a, cfg, targets) -> None:
     """What goes into the music file itself: tags, cover art, Serato data."""
-    from . import artwork
+    from . import artwork, originals
     from .exporters import serato, tags
-    if not a.grid:
+    if not a.grid or not {"tags", "serato"} & set(targets):
+        return
+    try:
+        originals.keep(Path(a.path), cfg)
+    except Exception as e:  # noqa: BLE001
+        log.warning("%s was not changed, because its original tags couldn't be saved first: %s", Path(a.path).name, e)
         return
     steps = [("tags", "tags", tags.write), ("tags", "cover art", artwork.embed), ("serato", "serato", serato.write)]
     for target, what, write in steps:

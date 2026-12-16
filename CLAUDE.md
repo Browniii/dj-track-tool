@@ -46,6 +46,14 @@ Serato, Rekordbox, Traktor and Engine DJ. See README.md for the user-facing desc
 - Claude runs through Windows' `claude.exe` from WSL with WebSearch as its only tool; the video's text is untrusted.
   **Not seen working yet:** Claude Code on this PC isn't logged in.
 
+## The user's own tags (`originals.py`)
+- Saved per song in `library/originals` before the first change; no copy, no change. Own Serato cues/loops and a locked grid are
+  kept, own comment goes behind `||`. "Own" = differs from the hash/text remembered in `written`. Found the hard way: the tool used to wipe them.
+
+## Soulseek on this PC
+- 0 results was NOT the account, Nicotine+ or Sockseek: login is answered, then every packet is dropped (ss: retransmits, nothing
+  acknowledged), from Windows and WSL alike. The network most likely blocks it. Needs a test on another network.
+
 ## Fake lossless
 - fakeflac-go only sees a cutoff: on test audio it flagged MP3 128-320 but missed V0, AAC 256 and Opus 160, and it flags dull
   lossless audio. lossprint (Hugging Face, MIT, 5.7 MB ONNX) claims to catch those; the user hasn't been asked/agreed to download it yet.

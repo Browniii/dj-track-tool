@@ -281,9 +281,12 @@ def test_soulseek_failures_are_explained(monkeypatch, tmp_path):
     log_text = {"v": "[debug] [soulseek] Logged in as u\n0 results found"}
 
     def fake(cmd, **kw):
+        if "title=love" in cmd:                          # the control search
+            return type("P", (), {"stdout": f"{others[0]} results found", "stderr": "", "returncode": 0})
         Path(cmd[cmd.index("--log-file") + 1]).write_text(log_text["v"])
         return type("P", (), {"stdout": "[]\n", "stderr": "", "returncode": 1})
 
+    others = [500]
     monkeypatch.setattr(soulseek, "run", fake)
 
     def why():
@@ -293,6 +296,8 @@ def test_soulseek_failures_are_explained(monkeypatch, tmp_path):
     assert "Nicotine+" in why()
     monkeypatch.setattr(soulseek, "other_client", lambda: "")
     assert "Nobody" in why()
+    others[0] = 0                                        # nothing for anyone: the network drops it
+    assert "network blocks" in why().replace("\n", " ")
     log_text["v"] = "Login failed: INVALIDPASS"
     assert "login" in why()
     log_text["v"] = "timeout"

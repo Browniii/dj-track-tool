@@ -86,6 +86,7 @@ DEFAULTS: dict = {
         "grouping_format": "{energy} Energy",    # Grouping column; e.g. "{energy} Energy | {moods}"
         "write_energy": True,                # ENERGY tag + grouping
         "write_replaygain": True,            # ReplayGain 2.0 tags (volume levels)
+        "replace_cues": False,               # true = replace your own Serato cue points too
         "overwrite_existing": True,
         "cover_art": True,                   # embed official artwork when the file has none
         "replace_cover_art": False,          # also replace artwork that's already there

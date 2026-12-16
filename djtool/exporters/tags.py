@@ -21,6 +21,7 @@ from mutagen.mp4 import MP4, MP4FreeForm
 from mutagen.oggvorbis import OggVorbis
 
 from .. import keys as K
+from .. import originals
 from ..models import Analysis
 from . import comment_text, grouping_text
 
@@ -78,7 +79,9 @@ def _write_id3(path: Path, f: dict, overwrite: bool) -> None:
             continue
         tags.setall(fid, [cls(encoding=3, text=f[name])])
     if "comment" in f:
-        tags.setall("COMM", [COMM(encoding=3, lang="eng", desc="", text=f["comment"])])
+        for k in [k for k, c in tags.items() if k.startswith("COMM") and not c.desc]:      # named ones belong to other programs
+            del tags[k]
+        tags.add(COMM(encoding=3, lang="eng", desc="", text=f["comment"]))
     for name, desc in (("energy", "ENERGY"), ("catalog", "CATALOGNUMBER"),
                        ("replaygain_track_gain", "REPLAYGAIN_TRACK_GAIN"),
                        ("replaygain_track_peak", "REPLAYGAIN_TRACK_PEAK"),
@@ -104,9 +107,36 @@ MP4_FREE = {"key": "initialkey", "mood": "MOOD", "label": "LABEL", "remixer": "R
             "loudness_lufs": "LOUDNESS_LUFS", "djtool_grid": "DJTOOL_GRID", "djtool_sections": "DJTOOL_SECTIONS"}
 
 
+def _comment(path: Path) -> tuple[str, bool]:
+    """The comment in the file now, and whether this tool has written to the file before."""
+    f = mutagen.File(str(path))
+    tags = f.tags if f is not None and f.tags is not None else {}
+    if isinstance(f, MP4):
+        return str((tags.get("\xa9cmt") or [""])[0]), "----:com.apple.iTunes:DJTOOL_GRID" in tags
+    if isinstance(f, (FLAC, OggVorbis)):
+        return str((f.get("COMMENT") or [""])[0]), "DJTOOL_GRID" in f
+    found = next((str(c) for k, c in tags.items() if k.startswith("COMM") and not c.desc), "")
+    return found, "TXXX:DJTOOL_GRID" in tags
+
+
+def _with_own_comment(ours: str, path: Path, cfg) -> str:
+    """The user's own comment stays, behind the tool's."""
+    now, seen = _comment(path)
+    last = originals.wrote(path, cfg, "comment")
+    if last and now.startswith(last):
+        own = now[len(last):]
+    else:
+        own = now if not seen else now.partition("||")[2]      # no memory of it, but the tool was here before
+    own = own.strip().removeprefix("||").strip()
+    originals.remember(path, cfg, "comment", ours)
+    return f"{ours} || {own}" if own else ours
+
+
 def write(a: Analysis, cfg) -> None:
     path = Path(a.path)
     f = fields(a, cfg)
+    if "comment" in f:
+        f["comment"] = _with_own_comment(f["comment"], path, cfg)
     over = cfg["tags"]["overwrite_existing"]
     if path.suffix.lower() in ID3_EXTS:
         _write_id3(path, f, over)

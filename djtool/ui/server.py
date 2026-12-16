@@ -137,6 +137,9 @@ class App:
             a = self.track(body.get("track", ""))
             return {"jobs": [self.runner.add("check", a.title, {"paths": [a.path],
                                                                 "link": str(body.get("link", "")).strip()}).id]}
+        if kind == "restore":
+            a = self.track(body.get("track", ""))
+            return {"jobs": [self.runner.add("restore", a.title, {"paths": [a.path]}).id]}
         if kind == "export":
             targets = [t for t in body.get("targets", []) if t in settings.TARGETS]
             return {"jobs": [self.runner.add("export", "DJ software export", {"targets": targets}).id]}

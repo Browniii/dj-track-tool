@@ -332,7 +332,11 @@ def rename(path: Path, res: Analysis, cfg) -> Path:
         log.info("  not renamed: %s already exists", new.name)
         return path
     old_store = store_path(cfg, path)
+    from . import originals
+    before = originals.store(cfg, path)
     path.rename(new)
+    if before.exists() and not originals.store(cfg, new).exists():
+        before.rename(originals.store(cfg, new))
     if old_store.exists():
         old_store.unlink()
     res.path = str(new)
