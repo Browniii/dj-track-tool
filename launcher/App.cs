@@ -49,6 +49,9 @@ static class Program
         try
         {
             Directory.CreateDirectory(Data);
+            try { File.Delete(Application.ExecutablePath + ".old"); }      // left by an update while the app was open
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
             string loader = Path.Combine(Data, "WebView2Loader.dll");
             byte[] bytes = Resource("WebView2Loader.dll");
             if (!File.Exists(loader) || new FileInfo(loader).Length != bytes.Length) File.WriteAllBytes(loader, bytes);
@@ -136,6 +139,7 @@ class MainWindow : Form
         Controls.Add(message);
         Resize += delegate { PlaceButton(); };
         Shown += async delegate { await Open(); };
+        FormClosed += delegate { StopServer(); };
     }
 
     protected override void OnHandleCreated(EventArgs e)
@@ -171,6 +175,9 @@ class MainWindow : Form
         try
         {
             Say("Starting");
+            string state = await Task.Run(() => Ping());
+            if (state.Contains("\"djtool\"") && !state.Contains("\"started\""))
+                await Task.Run(() => EndOldServer());            // from before it could stop or update itself
             if (!await Task.Run(() => Running()))
             {
                 if (!await Task.Run(() => Installed())) { OfferSetup(); return; }
@@ -248,19 +255,42 @@ class MainWindow : Form
         }
     }
 
-    static bool Running()
+    static bool Running() { return Ping().Contains("\"djtool\""); }
+    static string Ping() { return Ask("api/ping", false); }
+
+    /// The server's answer, "" when there is none.
+    static string Ask(string path, bool post)
     {
         try
         {
-            HttpWebRequest r = (HttpWebRequest)WebRequest.Create(Address + "api/ping");
-            r.Timeout = 1500;
+            HttpWebRequest r = (HttpWebRequest)WebRequest.Create(Address + path);
+            r.Timeout = post ? 4000 : 1500;
             r.Proxy = null;
+            if (post)
+            {
+                r.Method = "POST";
+                r.ContentLength = 0;
+                r.Headers["X-App-Window"] = "1";
+            }
             using (WebResponse answer = r.GetResponse())
             using (StreamReader s = new StreamReader(answer.GetResponseStream()))
-                return s.ReadToEnd().Contains("\"djtool\"");
+                return s.ReadToEnd();
         }
-        catch (WebException) { return false; }
-        catch (IOException) { return false; }
+        catch (WebException) { return ""; }
+        catch (IOException) { return ""; }
+    }
+
+    /// Closing the window ends the whole app. Unfinished work goes on the next time it's opened.
+    static void StopServer()
+    {
+        if (Ask("api/quit", true) == "" && Running()) EndOldServer();
+    }
+
+    /// Ends the server this window starts, and no other.
+    static void EndOldServer()
+    {
+        using (Process p = Process.Start(Wsl("-c \"pkill -TERM -f '^[^ ]*python -m djtool ui --no-open$'\""))) p.WaitForExit(10000);
+        for (int i = 0; i < 40 && Running(); i++) Thread.Sleep(250);
     }
 
     void StartServer()

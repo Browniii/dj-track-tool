@@ -52,6 +52,8 @@ Double-click **`DJ Track Tool.exe`** (keep it in this folder; make a shortcut fo
 - **BPM** with a `?` means the tool isn't sure. *Details* shows how many beats one steady tempo explains.
 - **Your own work is safe:** before a file is changed for the first time, its tags, comment and Serato cues are saved. Cue points you set yourself are never replaced, and your comment stays behind the tool's. *Right-click → Put original tags back* undoes everything (covers the tool added stay).
 - **Each section** shows its BPM and key under the waveform and in *Details*.
+- **Long names and genres** take two lines, hovering shows all of it, and you can drag the column edges (double-click resets them).
+- **Closing the window** stops everything. Unfinished songs go on the next time you open it.
 - **After an update**, *Update songs* appears above the list when songs were analyzed by an older version.
 - **No cover?** *Right-click → Find cover* searches again for that song.
 - **Right-click** a song for: play, what mixes with it, everything by that artist, copy its name, Show in Explorer, details, check quality, analyze again.

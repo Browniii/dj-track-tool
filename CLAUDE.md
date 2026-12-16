@@ -39,6 +39,8 @@ Serato, Rekordbox, Traktor and Engine DJ. See README.md for the user-facing desc
 - Measured on generated songs: 23 steady tempos 80-175.5 all within 0.02 BPM, grid within 1 ms (7 ms when 127.98 is rounded to 128).
   Changing tempos: 7 of 8 right; a jump 100 to 150 is read as 100 and marked "not sure". Real music: only two songs so far
   (155.00 and 130.00, one tempo each; the old version gave 119 and 55 markers).
+- INCAЯNATE: the user says it has several BPMs. Measured: one 260 pulse all the way through (the beats stay within 20 ms of it) while the drums
+  switch between 130, 260 and faster rolls. Ask for times and BPMs before changing the detector for it.
 - Confidence is in `Analysis.tempo` and shows as `?` in the list.
 
 ## Finding the song in a YouTube video (`identify.py`)
@@ -59,7 +61,10 @@ Serato, Rekordbox, Traktor and Engine DJ. See README.md for the user-facing desc
   lossless audio. lossprint (Hugging Face, MIT, 5.7 MB ONNX) claims to catch those; the user hasn't been asked/agreed to download it yet.
 
 ## The app
-- Closing the window leaves the server up for 45 s, and static files are read from disk: after code changes an old server showed a new page
+- Closing the window posts `/api/quit` (needs the header `X-App-Window`): the port is freed first, then the running step is finished,
+  and unfinished jobs stay in `queue.json`. The .exe itself ends servers too old for that. Without the .exe: 45 s without a page.
+- `launcher/build.ps1` renames an open .exe to `.exe.old`; the new one deletes it at its next start.
+- Before that a closed window left the server up, and static files are read from disk: after code changes an old server showed a new page
   (missing covers, old tempo results). Now `App.outdated()` compares file times when the page opens and `restart()` execs itself.
 - Raise `Analysis.version` when results get better: the list then offers "Update N songs".
 - `ui/server.py` stdlib HTTP server on 127.0.0.1; every /api call needs the page's token, files are only

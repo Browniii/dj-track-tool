@@ -68,6 +68,7 @@ class Runner:
         self._queue: queue.Queue[Job] = queue.Queue()
         self._listeners: set[queue.Queue] = set()
         self._lock = threading.Lock()
+        self.closing = False
         self._unwritten: list[str] = []          # analyzed, but not in the DJ programs' library files yet
         log.addHandler(_JobLog(self))
         self.thread = threading.Thread(target=self._loop, daemon=True, name="jobs")
@@ -81,6 +82,8 @@ class Runner:
 
     def _remember(self) -> None:
         """Note the unfinished jobs, so a closed app or a restarted PC doesn't lose a long one."""
+        if self.closing:                         # what is noted now goes on when the app is opened again
+            return
         with self._lock:
             left = [{"kind": j.kind, "title": j.title, "args": j.args} for j in self.jobs.values()
                     if not j.finished and j.kind in ("analyze", "get")]
@@ -141,6 +144,16 @@ class Runner:
         self._changed(job)
         return True
 
+    def close(self, wait: float = 120) -> None:
+        """Stop for good. The file being worked on is never left half written; unfinished jobs go on next time."""
+        self.closing = True
+        job = self.current
+        if job:
+            job.cancel.set()
+        end = time.monotonic() + wait
+        while self.current is not None and time.monotonic() < end:
+            time.sleep(0.05)
+
     @property
     def busy(self) -> bool:
         return self.current is not None or not self._queue.empty()
@@ -149,9 +162,13 @@ class Runner:
     def _loop(self) -> None:
         while True:
             job = self._queue.get()
+            if self.closing:
+                return
             if job.cancel.is_set():
                 continue
             self.current = job
+            if self.closing:                     # closed at this very moment
+                job.cancel.set()
             job.state, job.started = "running", time.time()
             self._changed(job)
 
@@ -171,7 +188,7 @@ class Runner:
             finally:
                 on_progress(step)                # from here on it can't be stopped halfway
                 try:
-                    if self._queue.empty():      # with more jobs waiting, the last one writes them all
+                    if self._queue.empty() or self.closing:      # with more jobs waiting, the last one writes them all
                         self._write_libraries()
                         backends.sections.close()        # gives the graphics card its memory back
                     library.save(C.load(self.config_path))

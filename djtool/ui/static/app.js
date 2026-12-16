@@ -147,10 +147,10 @@ const select = guard(async (id, { reload = false, autoplay = false } = {}) => {
   shown = '';
   localStorage.track = id;
   document.title = `${track.artist ? `${track.artist} - ` : ''}${track.title}`;
-  $('title').textContent = track.title;
+  $('title').textContent = $('title').title = track.title;
   $('cover').hidden = false;
   showCover($('cover'), S.byId.get(id) || track);
-  $('byline').textContent = track.artist || TEXT.unknown_artist;
+  $('byline').textContent = $('byline').title = track.artist || TEXT.unknown_artist;
   const keys = track.key_regions.map(r => keyText(r.key)).filter((k, i, a) => k && k !== a[i - 1]);
   const info = {
     bpm: bpmText(track), key: keyText(track.key) + (keys.length > 1 ? ` +${keys.length - 1}` : ''),
@@ -187,9 +187,9 @@ function blank() {
   wanted++;
   audio.pause();
   audio.removeAttribute('src');
-  $('title').textContent = TEXT.blank_title;
+  $('title').textContent = $('title').title = TEXT.blank_title;
   $('cover').hidden = true;
-  $('byline').textContent = TEXT.blank_line;
+  $('byline').textContent = $('byline').title = TEXT.blank_line;
   $('drop').textContent = TEXT.next_drop;
   $('clock').textContent = '';
   $('facts').replaceChildren();
@@ -205,6 +205,7 @@ const ROW = 32, rows = $('rows'), pool = [];
 const names = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' }), date = new Intl.DateTimeFormat(undefined, { dateStyle: 'short' });
 const COLS = [['title', 'title'], ['artist', 'artist'], ['bpm', 'bpm', 1], ['key', 'key'], ['energy', 'energy'], ['drops', 'drops', 1], ['genre', 'genre'], ['quality', 'quality'],
   ['lufs', 'lufs', 1], ['length', 'duration', 1], ['added', 'added', 1]];
+const WIDE = ['title', 'artist', 'genre'];                                // share the free space, the others have a fixed width
 const DIM = ['artist', 'genre', 'quality', 'lufs', 'added', 'drops'];
 const keyOrder = t => t.key.camelot ? parseInt(t.key.camelot) * 2 + (t.key.camelot.endsWith('B') ? 1 : 0) : 99;
 const qualityText = t => t.fake ? TEXT.fake(t.format) : t.lossless || !t.kbps ? t.format : `${t.format} ${t.kbps}`;
@@ -267,7 +268,7 @@ function drawThumbs() {
 
 function makeRow() {
   const n = el('div', { class: 'row', role: 'option' }, ...COLS.map(([name, , num]) =>
-    el('div', { class: `c-${name}${num ? ' num' : ''}${DIM.includes(name) ? ' dim' : ''}` }, ...(name === 'key' ? [el('span', { class: 'keyed' })] : name === 'title' ? [el('img', { class: 'thumb', alt: '' }), el('span')] : []))));
+    el('div', { class: `c-${name}${num ? ' num' : ''}${DIM.includes(name) ? ' dim' : ''}` }, ...(name === 'key' ? [el('span', { class: 'keyed' })] : name === 'title' ? [el('img', { class: 'thumb', alt: '' }), el('span')] : WIDE.includes(name) ? [el('span')] : []))));
   n.cells = [...n.children];
   pool.push(n);
   rows.append(n);
@@ -283,11 +284,10 @@ const drawRows = idle(() => {
     if (n.index !== i) { n.index = i; n.style.transform = `translateY(${i * ROW}px)`; n.classList.toggle('odd', i % 2 === 1); }
     if (n.track !== t) {
       n.track = t;
-      n.cells[0].lastChild.textContent = t.title;
+      [t.title, t.artist, t.genres.join(', ')].forEach((v, k) => { const c = n.cells[[0, 1, 6][k]]; c.lastChild.textContent = v; c.title = v; });
       n.cells[0].firstChild.src = NO_ART;
-      const texts = [null, t.artist, bpmText(t), null, t.energy, t.drops || '', t.genres.join(', '), qualityText(t), t.lufs?.toFixed(1) ?? '', mmss(t.duration), date.format(t.added * 1000)];
+      const texts = [null, null, bpmText(t), null, t.energy, t.drops || '', null, qualityText(t), t.lufs?.toFixed(1) ?? '', mmss(t.duration), date.format(t.added * 1000)];
       texts.forEach((v, k) => { if (v !== null) n.cells[k].textContent = v; });
-      n.cells[6].title = t.genres.join(', ');
       n.cells[7].classList.toggle('fake', !!t.fake);
       n.cells[7].title = t.fake ? TEXT.fake_hint : '';
       const key = n.cells[3].firstChild;
@@ -300,7 +300,7 @@ const drawRows = idle(() => {
   thumbTimer = setTimeout(drawThumbs, 90);
 });
 rows.addEventListener('scroll', drawRows, { passive: true });
-new ResizeObserver(drawRows).observe(rows);
+new ResizeObserver(() => { drawRows(); placeGrips(); }).observe(rows);
 rows.addEventListener('click', e => { const t = e.target.closest('.row')?.track; if (t) select(t.id); });
 rows.addEventListener('dblclick', e => { const t = e.target.closest('.row')?.track; if (t) select(t.id, { autoplay: true }); });
 
@@ -320,6 +320,40 @@ function step(by) {
   pickTimer = setTimeout(() => select(S.picked), 120);
 }
 
+// Dragging an edge moves space between two of the wide columns: [left, right, the edge it sits on]
+const GRIPS = [['title', 'artist', 'title', 'right'], ['artist', 'genre', 'artist', 'right'], ['artist', 'genre', 'genre', 'left']];
+const headOf = name => $('heads').querySelector(`.c-${name}`);
+function setWidths(w) { for (const c of WIDE) w?.[c] > 0 ? $('table').style.setProperty(`--${c}`, `${w[c]}fr`) : $('table').style.removeProperty(`--${c}`); placeGrips(); }
+function placeGrips() {
+  const x0 = $('heads').getBoundingClientRect().left;
+  $('heads').querySelectorAll('.grip').forEach((g, i) => {
+    const r = headOf(GRIPS[i][2]).getBoundingClientRect();
+    g.hidden = !r.width || !headOf(GRIPS[i][1]).offsetWidth;
+    g.style.left = `${r[GRIPS[i][3]] - x0 - 5}px`;
+  });
+}
+function makeGrip([a, b]) {
+  const grip = el('div', { class: 'grip', title: TEXT.resize, ondblclick: () => { localStorage.removeItem('widths'); setWidths(null); } });
+  grip.onpointerdown = e => {
+    const from = e.clientX, w = Object.fromEntries(WIDE.map(c => [c, headOf(c).offsetWidth])), now = { ...w };
+    let moved = false;
+    grip.setPointerCapture(e.pointerId);
+    grip.classList.add('on');
+    grip.onpointermove = m => {
+      const by = Math.max(120 - w[a], Math.min(w[b] - 120, m.clientX - from));
+      moved ||= Math.abs(m.clientX - from) > 2;
+      if (!moved) return;
+      now[a] = w[a] + by; now[b] = w[b] - by;
+      setWidths(now);
+    };
+    grip.onpointerup = grip.onpointercancel = () => {
+      grip.onpointermove = grip.onpointerup = grip.onpointercancel = null;
+      grip.classList.remove('on');
+      if (moved) localStorage.widths = JSON.stringify(now);
+    };
+  };
+  return grip;
+}
 function drawHeads() {
   $('heads').replaceChildren(...COLS.map(([name, by, num]) => el('button', {
     class: `c-${name}${num ? ' num' : ''}`, 'aria-sort': S.sort.by === by && (S.sort.up ? 'ascending' : 'descending'),
@@ -329,7 +363,8 @@ function drawHeads() {
       drawHeads();
       refresh({ top: true });
     },
-  }, TEXT.cols[name])));
+  }, TEXT.cols[name])), ...GRIPS.map(makeGrip));
+  placeGrips();
 }
 
 function setMixes(on, track = null) {                                   // track: compare with this one instead of the loaded one
@@ -701,6 +736,7 @@ try {
   S.sort = JSON.parse(localStorage.sort);
   if (!COLS.some(c => c[1] === S.sort.by)) throw 0;
 } catch { S.sort = { by: 'added', up: false }; }
+try { setWidths(JSON.parse(localStorage.widths)); } catch { /* the normal widths */ }
 setVolume(Math.min(1, Math.max(0, parseFloat(localStorage.volume ?? 0.8) || 0)));
 playIcon();
 await guard(start)();

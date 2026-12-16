@@ -59,3 +59,42 @@ def test_cover_is_also_found_without_the_mix_name(monkeypatch):
     asked.clear()                                        # a remix can have its own cover, so its name is kept
     assert artwork.candidates(Analysis(path="x", duration=1, artist="A", title="Song (B Remix)"), "ua") == []
     assert all("Remix" in q for q in asked)
+
+
+def test_closing_stops_everything_and_keeps_unfinished_jobs(tmp_path, monkeypatch):
+    import threading
+    import time
+
+    import pytest
+    import requests
+    import yaml
+
+    from djtool.ui.jobs import Runner
+    from djtool.util import progress, read_json
+    conf = tmp_path / "config.yaml"
+    conf.write_text(yaml.safe_dump({"library_dir": str(tmp_path / "lib"), "music_dir": str(tmp_path)}))
+    began, steps = threading.Event(), []
+
+    def work(self, job, cfg):
+        began.set()
+        for i in range(400):
+            progress("beats")
+            time.sleep(0.02)
+            steps.append(i)                              # a step that has begun is finished
+    monkeypatch.setattr(Runner, "_do_analyze", work)
+    app = server.App(conf, 0)
+    srv = server.make_server(app)
+    port = srv.server_address[1]
+    app.hosts.add(f"127.0.0.1:{port}")
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    app.runner.add("analyze", "one", {"paths": ["a"]})
+    app.runner.add("analyze", "two", {"paths": ["b"]})
+    assert began.wait(5)
+    url = f"http://127.0.0.1:{port}/api/quit"
+    assert requests.post(url, timeout=5).status_code == 403          # another website
+    assert requests.post(url, headers={"X-App-Window": "1"}, timeout=5).json() == {"app": "stopped"}
+    with pytest.raises(requests.ConnectionError):
+        requests.get(url, timeout=2)
+    app.runner.close(5)
+    assert app.runner.current is None and 0 < len(steps) < 400
+    assert [j["title"] for j in read_json(tmp_path / "lib" / "queue.json")] == ["one", "two"]

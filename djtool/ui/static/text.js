@@ -17,6 +17,7 @@ export const TEXT = {
   zoom: 'Drag to move, scroll to zoom',
   tracks: n => n === 1 ? '1 track' : `${n.toLocaleString()} tracks`,
   some_tracks: (n, all) => `${n.toLocaleString()} of ${all.toLocaleString()}`,
+  resize: 'Drag to resize, double-click to reset',
   cols: { title: 'Title', artist: 'Artist', bpm: 'BPM', key: 'Key', energy: 'Energy', drops: 'Drops', genre: 'Genre', quality: 'Quality', lufs: 'LUFS', length: 'Length', added: 'Added' },
   fake: format => `Fake ${format}?`,
   fake_hint: 'High frequencies are missing, so this was probably an MP3 or another compressed file before.',

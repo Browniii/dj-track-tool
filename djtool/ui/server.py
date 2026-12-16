@@ -8,6 +8,7 @@ import os
 import queue
 import re
 import secrets
+import signal
 import subprocess
 import sys
 import threading
@@ -279,6 +280,13 @@ class Handler(BaseHTTPRequestHandler):
                 raise HttpError(403, "Wrong address.")
             if path == "/api/ping":
                 return self._json({"app": "djtool", "version": __version__, "started": self.app.started})
+            if path == "/api/quit" and self.command == "POST":
+                if self.headers.get("X-App-Window") != "1":      # websites can't send this header to another address
+                    raise HttpError(403, "Only the app's window can do this.")
+                self.server.shutdown()
+                self.server.server_close()               # the address is free before the window hears back
+                self.close_connection = True
+                return self._json({"app": "stopped"})
             if path.startswith("/api/"):
                 given = self.headers.get("X-Token") or query.get("t", [""])[0]
                 if not secrets.compare_digest(given.encode(), self.app.token.encode()):
@@ -430,9 +438,14 @@ def serve(config_path=None, port: int = 8765, open_window: bool = True, keep_run
         threading.Thread(target=desktop.open_window, args=(url,), daemon=True).start()
     if not keep_running:
         threading.Thread(target=_stop_when_idle, args=(server, app), daemon=True).start()
+    if threading.current_thread() is threading.main_thread():       # ended from outside: also without leaving a file half written
+        signal.signal(signal.SIGTERM, signal.default_int_handler)
     try:
-        server.serve_forever()
+        server.serve_forever(poll_interval=0.1)
     except KeyboardInterrupt:
         pass
     finally:
         server.server_close()
+        time.sleep(0.3)                                  # the last answer goes out
+        app.runner.close()
+        log.info("Stopped.")

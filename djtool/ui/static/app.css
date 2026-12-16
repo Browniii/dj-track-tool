@@ -38,12 +38,15 @@ input[type=range] { width: 100px; padding: 0; border: 0; background: none; accen
 .cover img { width: 100%; height: 100%; object-fit: cover; display: block; }
 .big-cover { display: block; width: 220px; height: 220px; object-fit: cover; margin: 12px 0 0; background: var(--raise); }
 .rows .c-title { display: flex; align-items: center; gap: 9px; }
-.rows .c-title span { overflow: hidden; text-overflow: ellipsis; }
+/* long names take a second line, the row stays as high as it is */
+.rows .c-title span, .rows .c-artist span, .rows .c-genre span { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; white-space: normal; overflow-wrap: anywhere; line-height: 15px; }
 .thumb { flex: none; width: 26px; height: 26px; background: var(--raise); }
 .names { flex: 1; min-width: 0; padding: 0 8px; }
-.names h1 { font-size: 15px; line-height: 18px; }
+.names h1 { font-size: 14px; line-height: 16px; }
 .names p { color: var(--ink-2); }
-.names h1, .names p { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; user-select: text; }
+.names h1, .names p { overflow: hidden; user-select: text; }
+.names h1 { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow-wrap: anywhere; }
+.names p { white-space: nowrap; text-overflow: ellipsis; line-height: 16px; }
 .facts { display: flex; gap: 16px; padding: 0 8px; flex: none; }
 .facts dt { color: var(--ink-2); font-size: 11px; line-height: 14px; }
 .facts dd { font-size: 15px; line-height: 18px; font-weight: 600; font-variant-numeric: tabular-nums; }
@@ -72,12 +75,16 @@ input[type=range] { width: 100px; padding: 0; border: 0; background: none; accen
 #query { flex: 1; border-right: 0; }
 
 .table { flex: 1; min-height: 0; display: flex; flex-direction: column; border-top: 1px solid var(--line); background: var(--panel); }
-.row { display: grid; grid-template-columns: minmax(160px, 3fr) minmax(120px, 2fr) 74px 64px 66px 52px minmax(90px, 1.2fr) 88px 56px 56px 84px; align-items: center; height: var(--row); padding: 0 10px; }
+.row { display: grid; grid-template-columns: minmax(160px, var(--title, 3fr)) minmax(120px, var(--artist, 1.8fr)) 74px 64px 66px 52px minmax(120px, var(--genre, 2.2fr)) 88px 56px 56px 84px; align-items: center; height: var(--row); padding: 0 10px; }
 .row > * { padding: 0 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .num { text-align: right; font-variant-numeric: tabular-nums; }
 .head { flex: none; border-bottom: 1px solid var(--line); padding-right: 20px; }
 .head button { height: 100%; border: 0; background: none; color: var(--ink-2); text-align: left; cursor: pointer; }
 .head .num { text-align: right; }
+.head { position: relative; }
+.grip { position: absolute; top: 0; bottom: 0; width: 11px; padding: 0; cursor: col-resize; touch-action: none; z-index: 1; }
+.grip::after { content: ""; position: absolute; left: 5px; top: 8px; bottom: 8px; width: 1px; background: var(--raise-2); }
+.grip:hover::after, .grip.on::after { background: var(--accent); top: 0; bottom: 0; }
 .head button:hover { color: var(--ink); }
 .head [aria-sort=ascending], .head [aria-sort=descending] { color: var(--ink); font-weight: 600; }
 .head [aria-sort=ascending]::after { content: " ▲"; font-size: 9px; }
@@ -146,8 +153,11 @@ input[type=range] { width: 100px; padding: 0; border: 0; background: none; accen
 
 @media (max-width: 1180px) { .keys { display: none; } }
 @media (max-width: 980px) {
-  .row { grid-template-columns: minmax(140px, 3fr) minmax(100px, 2fr) 66px 58px 62px 88px 56px; }
-  .c-drops, .c-genre, .c-lufs, .c-added { display: none; }
+  .row { grid-template-columns: minmax(130px, var(--title, 3fr)) minmax(90px, var(--artist, 1.8fr)) 66px 58px 62px minmax(110px, var(--genre, 2fr)) 88px 56px; }
+  .c-drops, .c-lufs, .c-added { display: none; }
   .facts { gap: 10px; }
 }
-@media (max-width: 760px) { .facts { display: none; } #filter { flex: 1; } }
+@media (max-width: 760px) {
+  .row { grid-template-columns: minmax(130px, var(--title, 3fr)) minmax(90px, var(--artist, 2fr)) 66px 58px 62px 88px 56px; }
+  .c-genre { display: none; }
+  .facts { display: none; } #filter { flex: 1; } }

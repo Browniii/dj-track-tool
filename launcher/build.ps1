@@ -24,10 +24,18 @@ foreach ($f in $core, $forms, $loader) {
     if ((Get-AuthenticodeSignature $f).Status -ne "Valid") { throw "$f isn't signed by Microsoft" }
 }
 
+# an open app can't be overwritten, but it can be renamed; the new one removes it at its next start
+$Old = "$Out.old"
+if (Test-Path $Old) { try { Remove-Item -Force $Old -ErrorAction Stop } catch { } }
+if ((Test-Path $Out) -and -not (Test-Path $Old)) { Move-Item $Out $Old }
 & $Csc /nologo /target:winexe /platform:x64 /optimize+ "/out:$Out" "/win32icon:$PSScriptRoot\app.ico" `
     "/reference:$core" "/reference:$forms" /reference:System.dll /reference:System.Core.dll `
     /reference:System.Drawing.dll /reference:System.Windows.Forms.dll `
     "/resource:$core,Microsoft.Web.WebView2.Core.dll" "/resource:$forms,Microsoft.Web.WebView2.WinForms.dll" `
     "/resource:$loader,WebView2Loader.dll" "$PSScriptRoot\App.cs"
-if ($LASTEXITCODE -ne 0) { throw "The .exe didn't build (close it first if it's open)." }
+if ($LASTEXITCODE -ne 0) {
+    if ((Test-Path $Old) -and -not (Test-Path $Out)) { Move-Item $Old $Out }
+    throw "The .exe didn't build (close it first if it's open)."
+}
+try { Remove-Item -Force $Old -ErrorAction Stop } catch { }
 Write-Host "Built $Out" -ForegroundColor Green
