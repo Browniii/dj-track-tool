@@ -129,6 +129,54 @@ def add(cfg, a: Analysis) -> dict:
     return _library(cfg).put(f.stem, a, f.stat().st_mtime)
 
 
+def paths_of(cfg, ids) -> list[str]:
+    """The files of these tracks, without reading every analysis."""
+    lib = _library(cfg)
+    lib.refresh()
+    with lib.lock:
+        return [lib.items[i]["path"] for i in ids if i in lib.items]
+
+
+def keep(cfg, a: Analysis) -> dict:
+    """Save a track whose details changed. It keeps its place in the list."""
+    from ..analysis import store_path
+    f = store_path(cfg, Path(a.path))
+    added = f.stat().st_mtime
+    write_json(f, a.to_dict(), indent=None)
+    os.utime(f, (added, added))
+    return add(cfg, a)
+
+
+def remove(cfg, ids) -> list[str]:
+    """Take tracks off the list. The music file isn't touched; the analysis moves to "removed", so it can come back."""
+    gone = cfg.library / "removed"
+    gone.mkdir(parents=True, exist_ok=True)
+    lib, out = _library(cfg), []
+    with lib.lock:
+        for tid in filter(_ID.match, ids):
+            try:
+                (cfg.library / "analysis" / f"{tid}.json").replace(gone / f"{tid}.json")
+            except FileNotFoundError:
+                continue
+            thumb_path(cfg, tid).unlink(missing_ok=True)
+            if lib.items.pop(tid, None):
+                lib.unsaved += 1
+            out.append(tid)
+        lib.save()
+    return out
+
+
+def bring_back(cfg, ids) -> list[str]:
+    """Undo `remove`."""
+    out = []
+    for tid in filter(_ID.match, ids):
+        f, to = cfg.library / "removed" / f"{tid}.json", cfg.library / "analysis" / f"{tid}.json"
+        if f.exists() and not to.exists():
+            f.replace(to)
+            out.append(tid)
+    return out
+
+
 def thumb_path(cfg, tid: str) -> Path:
     return cfg.library / "thumbs" / f"{tid}.jpg"
 

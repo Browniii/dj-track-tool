@@ -155,7 +155,7 @@ def test_bad_requests(site):
     assert site.post(url, json={"kind": "get", "query": " "}).status_code == 400
     assert site.post(url, json={"kind": "rm"}).status_code == 400
     assert site.post(url, data="[1]").status_code == 400
-    assert site.post(url, json={"kind": "check", "track": "x" * 16}).status_code == 404
+    assert site.post(url, json={"kind": "check", "tracks": ["x" * 16]}).status_code == 404
     assert os.path.exists(site.song)
 
 
@@ -203,6 +203,6 @@ def test_long_jobs_skip_finished_tracks_and_survive_a_restart(conf, tmp_path, mo
     job = second.jobs[1]
     assert wait(lambda: job.finished) and job.state == "done"
     assert job.total == 3 and "2 of 5" in job.note and len(done) == 5
-    assert util.read_json(C.load(conf).library / "queue.json") == []
+    assert wait(lambda: util.read_json(C.load(conf).library / "queue.json") == [])
     hold.set()
     assert wait(lambda: first.jobs[1].finished)

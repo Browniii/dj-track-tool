@@ -65,13 +65,15 @@ def _id3_file(path: Path):
     return f
 
 
+FRAMES = {"bpm": TBPM, "key": TKEY, "genre": TCON, "mood": TMOO, "grouping": TIT1, "title": TIT2,
+          "artist": TPE1, "album": TALB, "date": TDRC, "label": TPUB, "remixer": TPE4, "isrc": TSRC}
+
+
 def _write_id3(path: Path, f: dict, overwrite: bool) -> None:
     target = _id3_file(path)
     tags = target.tags
-    frames = {"bpm": TBPM, "key": TKEY, "genre": TCON, "mood": TMOO, "grouping": TIT1, "title": TIT2,
-              "artist": TPE1, "album": TALB, "date": TDRC, "label": TPUB, "remixer": TPE4, "isrc": TSRC}
     protect = {"bpm", "key", "genre"}
-    for name, cls in frames.items():
+    for name, cls in FRAMES.items():
         if name not in f:
             continue
         fid = cls.__name__
@@ -105,6 +107,35 @@ MP4_FREE = {"key": "initialkey", "mood": "MOOD", "label": "LABEL", "remixer": "R
             "catalog": "CATALOGNUMBER", "isrc": "ISRC", "energy": "ENERGY",
             "replaygain_track_gain": "replaygain_track_gain", "replaygain_track_peak": "replaygain_track_peak",
             "loudness_lufs": "LOUDNESS_LUFS", "djtool_grid": "DJTOOL_GRID", "djtool_sections": "DJTOOL_SECTIONS"}
+
+
+def set_fields(path: Path, values: dict) -> None:
+    """Change only these tags (names as in `fields`). An empty value takes the tag out."""
+    path = Path(path)
+    if path.suffix.lower() in ID3_EXTS:
+        f = _id3_file(path)
+        for name, value in values.items():
+            cls = FRAMES[name]
+            f.tags.setall(cls.__name__, [cls(encoding=3, text=value)] if value else [])
+        f.save()
+        return
+    f = mutagen.File(str(path))
+    if not isinstance(f, (FLAC, OggVorbis, MP4)):
+        raise ValueError(f"Don't know how to tag {path.name}")
+    if f.tags is None:
+        f.add_tags()
+    for name, value in values.items():
+        many = value if isinstance(value, list) else [value] if value else []
+        if isinstance(f, MP4):
+            tag = MP4_STD.get(name) or f"----:com.apple.iTunes:{MP4_FREE[name]}"
+            many = many if name in MP4_STD else [MP4FreeForm(v.encode("utf-8")) for v in many]
+        else:
+            tag = VORBIS[name]
+        if many:
+            f[tag] = many
+        elif tag in f:
+            del f[tag]
+    f.save()
 
 
 def _comment(path: Path) -> tuple[str, bool]:

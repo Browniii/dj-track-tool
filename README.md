@@ -54,7 +54,10 @@ Double-click **`DJ Track Tool.exe`** (keep it in this folder; make a shortcut fo
 - **Each section** shows its BPM and key under the waveform and in *Details*.
 - **Long names and genres** take two lines, hovering shows all of it, and you can drag the column edges (double-click resets them).
 - **Closing the window** stops everything. Unfinished songs go on the next time you open it.
-- **After an update**, *Update songs* appears above the list when songs were analyzed by an older version.
+- **After an update**, songs analyzed by an older version are updated when you open the app. With more than 25 of them, *Update songs* appears above the list instead, because that can take hours.
+- **Edit** (right-click or F2): title, artist, genre, album, year, label and remixer, saved in the file. Analyzing again never undoes your edits.
+- **Remove or delete:** Del takes a song off the list and leaves the file alone, with *Undo*. Shift+Del moves the file to the Windows Recycle Bin, after asking.
+- **Several songs at once:** Ctrl+click, Shift+click or Ctrl+A, then right-click.
 - **No cover?** *Right-click → Find cover* searches again for that song.
 - **Right-click** a song for: play, what mixes with it, everything by that artist, copy its name, Show in Explorer, details, check quality, analyze again.
 - **Mixes with this** shows only tracks with a matching key and a tempo within 6%.

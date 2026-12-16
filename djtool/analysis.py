@@ -10,7 +10,7 @@ from pathlib import Path
 import numpy as np
 
 from . import backends as B
-from . import dbtags, energy, loudness, metadata
+from . import dbtags, edits, energy, loudness, metadata
 from . import keys as K
 from .models import Analysis, KeyRegion, Section
 from .probe import probe, to_wav
@@ -299,10 +299,11 @@ def analyze(path: Path, cfg, identity: dict | None = None, artist: str = "", tit
         res.artist, res.title = res.meta["artist"] or res.artist, res.meta["title"] or res.title
         log.info("  metadata: %s - %s%s", res.artist, res.title,
                  "".join(f" | {res.meta[k]}" for k in ("label", "year") if res.meta.get(k)))
-        if m["rename_files"] or (trust and m["rename_downloads"]):
-            path = rename(path, res, cfg)
-
     res.genres, res.moods = merge_tags(res, cfg)
+    if before := load_stored(cfg, path):
+        edits.again(res, before.edits)                   # what the user typed always wins
+    if m["enabled"] and (m["rename_files"] or (trust and m["rename_downloads"])):
+        path = rename(path, res, cfg)
     log.info("  genre: %s | mood: %s", ", ".join(res.genres) or "-", ", ".join(res.moods) or "-")
     write_json(store_path(cfg, path), res.to_dict(), indent=None)
     for line in timeline(res, cfg["tags"]["key_notation"]):

@@ -59,7 +59,7 @@ def export_libraries(analyses, cfg, targets) -> None:
             rekordbox.write_all(everything, cfg)
         if "traktor" in targets:
             traktor.write_all(everything, cfg)
-    if "engine" in targets:
+    if "engine" in targets and analyses:
         engine.write_all([a for a in analyses if a.grid], cfg)
 
 

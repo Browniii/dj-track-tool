@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import itertools
 import logging
-import os
 import queue
 import tempfile
 import threading
@@ -16,7 +15,8 @@ from . import library
 
 ANALYZE = ["sections", "beats", "key", "genre", "loudness", "metadata", "export"]
 STAGES = {"get": ["link", "search", "download", "verify", *ANALYZE], "analyze": ANALYZE,
-          "check": ["link", "verify"], "restore": ["export"], "cover": ["cover"], "export": ["export"], "models": ["models"]}
+          "check": ["link", "verify"], "restore": ["export"], "cover": ["cover"], "export": ["export"], "library": ["export"], "models": ["models"]}
+SAVED = ("analyze", "get", "library")           # kinds that go on after the app was closed
 KEEP = 40                     # finished jobs to remember
 MAX_LINES = 400
 LIBRARY_EVERY = 250           # tracks between updates of the Rekordbox/Traktor/Engine files in a long job
@@ -26,7 +26,7 @@ class Job:
     def __init__(self, jid: int, kind: str, title: str, args: dict):
         self.id, self.kind, self.title, self.args = jid, kind, title, args
         self.state = "queued"                    # queued | running | done | failed | cancelled
-        self.stage = self.detail = self.error = self.note = self.file = ""
+        self.stage = self.detail = self.error = self.note = self.file = self.path = ""
         self.eta = 0                             # seconds left, 0 = unknown
         self.index, self.total = 0, 0            # file 3 of 12
         self.lines: list[str] = []
@@ -68,6 +68,7 @@ class Runner:
         self._queue: queue.Queue[Job] = queue.Queue()
         self._listeners: set[queue.Queue] = set()
         self._lock = threading.Lock()
+        self.files = threading.RLock()           # held while a music file is changed, so an edit and a job never do it at once
         self.closing = False
         self._unwritten: list[str] = []          # analyzed, but not in the DJ programs' library files yet
         log.addHandler(_JobLog(self))
@@ -86,12 +87,12 @@ class Runner:
             return
         with self._lock:
             left = [{"kind": j.kind, "title": j.title, "args": j.args} for j in self.jobs.values()
-                    if not j.finished and j.kind in ("analyze", "get")]
+                    if not j.finished and j.kind in SAVED]
             write_json(self._saved, left)
 
     def _resume(self) -> None:
         for j in read_json(self._saved) or []:
-            if j.get("kind") in ("analyze", "get"):
+            if j.get("kind") in SAVED:
                 self.add(j["kind"], j["title"], j["args"])
 
     # --- events -----------------------------------------------------------
@@ -132,6 +133,21 @@ class Runner:
         self._changed(job)
         self._queue.put(job)
         return job
+
+    def update_libraries(self, paths: list[str]) -> None:
+        """Have the DJ programs' library files written again after songs were edited or removed."""
+        with self._lock:
+            waiting = next((j for j in self.jobs.values() if j.kind == "library" and j.state == "queued"), None)
+            if waiting:
+                waiting.args["paths"] += paths
+        if waiting:
+            self._remember()
+        else:
+            self.add("library", "DJ library files", {"paths": list(paths)})
+
+    def working_on(self, path: str) -> bool:
+        return self.current is not None and path in (self.current.path, *(
+            self.current.args.get("paths", []) if self.current.kind in ("cover", "restore", "check") else []))
 
     def cancel(self, jid: int) -> bool:
         job = self.jobs.get(jid)
@@ -218,7 +234,8 @@ class Runner:
         from .. import waveform
         from ..cli import export_file
         progress("export")
-        export_file(a, cfg, cfg["export"]["targets"])
+        with self.files:
+            export_file(a, cfg, cfg["export"]["targets"])
         try:
             waveform.get(Path(a.path), cfg)      # ready before the track is opened
         except Exception as e:  # noqa: BLE001
@@ -255,7 +272,7 @@ class Runner:
         job.total, begin, failed = len(todo), time.monotonic(), []
         for i, f in enumerate(todo, 1):
             check_cancelled()
-            job.index, job.file = i, f.name
+            job.index, job.file, job.path = i, f.name, str(f)
             job.eta = int((time.monotonic() - begin) / (i - 1) * (len(todo) - i + 1)) if i > 1 else 0
             self._changed(job)
             log.info("=== %s", f.name)
@@ -291,16 +308,13 @@ class Runner:
 
     def _keep_quality(self, path: Path, cfg) -> None:
         """The check also updates the song list."""
-        from ..analysis import load_stored, store_path
+        from ..analysis import load_stored
         from ..probe import probe
         from ..verify import quality
         a = load_stored(cfg, path)
         if a:
             a.quality = quality(path, probe(path, cfg), cfg)
-            added = store_path(cfg, path).stat().st_mtime
-            write_json(store_path(cfg, path), a.to_dict(), indent=None)
-            os.utime(store_path(cfg, path), (added, added))      # it keeps its place in the list
-            self.publish({"type": "track", "track": library.add(cfg, a)})
+            self.publish({"type": "track", "track": library.keep(cfg, a)})
 
     def _do_cover(self, job: Job, cfg) -> None:
         """Look for a cover now, for one song."""
@@ -311,8 +325,9 @@ class Runner:
             if artwork.has_art(p):
                 job.note = "This song already has a cover."
             elif a and (got := artwork.fetch(a, cfg)):
-                originals.keep(p, cfg)
-                artwork.put(p, got[0], got[1])
+                with self.files:
+                    originals.keep(p, cfg)
+                    artwork.put(p, got[0], got[1])
                 job.note = "Cover added."
             else:
                 job.error = "No cover found for this artist and title. Check that both are spelled right."
@@ -320,12 +335,22 @@ class Runner:
             self.publish({"type": "cover", "id": file_id(p)})
 
     def _do_restore(self, job: Job, cfg) -> None:
-        from .. import originals
+        from .. import edits, originals
+        from ..analysis import load_stored
         for p in job.args["paths"]:
-            if originals.restore(Path(p), cfg):
+            with self.files:
+                done = originals.restore(Path(p), cfg)
+            if done:
+                a = load_stored(cfg, Path(p))
+                if a and edits.undo(a):
+                    self.publish({"type": "track", "track": library.keep(cfg, a)})
+                    self._unwritten.append(p)
                 job.note = "The tags, comment and cue points from before are back in the file."
             else:
                 job.error = "There is no saved copy of this song's original tags."
+
+    def _do_library(self, job: Job, cfg) -> None:
+        self._unwritten += job.args["paths"]             # written when no more jobs are waiting
 
     def _do_export(self, job: Job, cfg) -> None:
         from ..analysis import all_stored

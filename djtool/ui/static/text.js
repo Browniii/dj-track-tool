@@ -13,10 +13,11 @@ export const TEXT = {
   mixes_hint: 'Only tracks with a matching key and a tempo within 6%',
   unknown_artist: 'Unknown artist',
   bpm: 'BPM', key: 'Key', energy: 'Energy', any: 'Any', clear: 'Clear filters', bpm_from: 'Lowest BPM', bpm_to: 'Highest BPM',
-  shortcuts: 'Space play   \u2190 \u2192 section   \u2191 \u2193 track   D drop   M mixes   , . 5 seconds   Ctrl+F search',
+  shortcuts: 'F2 edit   Del remove   Space play   \u2190 \u2192 section   \u2191 \u2193 track   D drop   M mixes   , . 5 seconds   Ctrl+F search',
   zoom: 'Drag to move, scroll to zoom',
   tracks: n => n === 1 ? '1 track' : `${n.toLocaleString()} tracks`,
   some_tracks: (n, all) => `${n.toLocaleString()} of ${all.toLocaleString()}`,
+  marked: n => `${n.toLocaleString()} selected`,
   resize: 'Drag to resize, double-click to reset',
   cols: { title: 'Title', artist: 'Artist', bpm: 'BPM', key: 'Key', energy: 'Energy', drops: 'Drops', genre: 'Genre', quality: 'Quality', lufs: 'LUFS', length: 'Length', added: 'Added' },
   fake: format => `Fake ${format}?`,
@@ -51,7 +52,24 @@ export const TEXT = {
   // right-click menu on a song
   menu: {
     play: 'Play', mixes: 'Show what mixes with this', artist: name => `Show everything by ${name}`,
+    genre: name => `Show only ${name}`,
     copy: 'Copy artist and title', copied: 'Copied.',
+    edit: n => n > 1 ? `Edit ${n.toLocaleString()} songs` : 'Edit title, artist, genre',
+    remove: n => n > 1 ? `Remove ${n.toLocaleString()} songs from the list` : 'Remove from the list',
+    removed: n => `${n === 1 ? 'Removed' : `${n.toLocaleString()} songs removed`} from the list. The file${n === 1 ? ' is' : 's are'} still on your PC.`, undo: 'Undo',
+    delete: n => n > 1 ? `Delete ${n.toLocaleString()} files` : 'Delete the file',
+    delete_title: n => n > 1 ? `Delete ${n.toLocaleString()} files` : 'Delete the file',
+    delete_line: n => n > 1 ? `Move ${n.toLocaleString()} music files to the Recycle Bin?` : 'Move this music file to the Recycle Bin?',
+    delete_sub: 'They also disappear from this list. You can put them back from the Recycle Bin in Windows.',
+    delete_yes: 'Move to Recycle Bin', more: n => `and ${n.toLocaleString()} more`, cancel: 'Cancel',
+    deleted: n => n === 1 ? 'Moved to the Recycle Bin.' : `${n.toLocaleString()} files moved to the Recycle Bin.`,
+  },
+
+  // editing one or more songs
+  edit: {
+    title: n => n > 1 ? `Edit ${n.toLocaleString()} songs` : 'Edit song', save: 'Save', saved: n => n === 1 ? 'Saved in the file.' : `Saved in ${n.toLocaleString()} files.`,
+    many: n => `${n.toLocaleString()} songs`, many_sub: 'Only the fields you fill in are changed, on all of them.', keep: 'Keep as it is',
+    fields: { title: 'Title', artist: 'Artist', genres: 'Genre', album: 'Album', year: 'Year', label: 'Label', remixer: 'Remixer' }, genres_sub: 'Commas between genres',
   },
 
   // details sheet

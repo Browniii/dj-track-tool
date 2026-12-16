@@ -36,6 +36,26 @@ def test_songs_from_an_older_version_are_offered(tmp_path):
     assert {t["title"]: bool(t.get("old")) for t in library.tracks(cfg)} == {"old": True, "new": False}
 
 
+def test_songs_from_an_older_version_are_updated_on_opening(tmp_path, monkeypatch):
+    added = []
+    app = server.App.__new__(server.App)
+    app.config_path = "/nonexistent.yaml"
+    app.runner = type("R", (), {"jobs": {}, "add": lambda self, kind, title, args: added.append((kind, args))})()
+    old = [tmp_path / f"{i}.mp3" for i in range(server.AUTO_UPDATE + 1)]
+    for p in old:
+        p.write_bytes(b"x")
+    paths = [str(p) for p in old]
+    found = [*paths[:2], str(tmp_path / "gone.mp3")]
+    monkeypatch.setattr(library, "outdated", lambda cfg: found)
+    app.update_songs()
+    assert added == [("analyze", {"paths": paths[:2]})]
+    app.runner.jobs = {1: type("J", (), {"kind": "analyze", "finished": 0, "args": {"paths": paths[:2]}})()}     # already in the queue
+    app.update_songs()
+    app.runner.jobs, found[:] = {}, paths                                     # hours of work: only when asked
+    app.update_songs()
+    assert len(added) == 1
+
+
 def test_server_notices_new_files(monkeypatch):
     app = server.App.__new__(server.App)
     app.runner = type("R", (), {"busy": False})()

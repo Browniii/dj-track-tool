@@ -19,7 +19,7 @@ from urllib.parse import parse_qs, urlsplit
 
 import requests
 
-from .. import __version__, artwork, waveform
+from .. import __version__, artwork, edits, waveform
 from .. import config as C
 from ..doctor import checkup
 from ..util import file_id, log, require
@@ -52,6 +52,8 @@ class HttpError(Exception):
         super().__init__(message)
         self.status = status
 
+AUTO_UPDATE = 25              # up to this many songs from an older version are updated without asking (about 15 s each)
+
 
 class App:
     def __init__(self, config_path=None, port: int = 8765):
@@ -70,6 +72,20 @@ class App:
     def outdated(self) -> bool:
         """The app's files changed since this server started, and nothing is running that a restart would stop."""
         return not self.runner.busy and _code() != self.code
+
+    def update_songs(self) -> None:
+        """Songs analyzed by an older version are done again when the app opens. A large library is left to the button:
+        that takes hours."""
+        cfg = self.cfg
+        waiting = {p for j in self.runner.jobs.values() if not j.finished and j.kind == "analyze" for p in j.args["paths"]}
+        paths = [p for p in library.outdated(cfg) if p not in waiting and Path(p).exists()]
+        if 0 < len(paths) <= AUTO_UPDATE:
+            log.info("Updating %d song(s) from an older version.", len(paths))
+            self.runner.add("analyze", self._update_title(paths), {"paths": paths})
+
+    @staticmethod
+    def _update_title(paths: list[str]) -> str:
+        return f"Updating {len(paths):,} song{'s' if len(paths) > 1 else ''} from an older version"
 
     def restart(self) -> None:
         """Start again in the same process with the new files. The page waits for it."""
@@ -146,6 +162,78 @@ class App:
         return out
 
     # --- actions ----------------------------------------------------------
+    def _chosen(self, body: dict) -> tuple[list[str], str]:
+        """The files of the tracks the page names, and a title for the job."""
+        ids = [str(i) for i in body.get("tracks") or []]
+        if len(ids) == 1:
+            a = self.track(ids[0])
+            return [a.path], a.title
+        paths = library.paths_of(self.cfg, ids)
+        if not paths:
+            raise HttpError(404, "Those tracks aren't in the library any more.")
+        return paths, f"{len(paths):,} songs"
+
+    def change_tracks(self, action: str, body: dict) -> dict:
+        """Edit, remove or delete right away: these never wait for a long analysis."""
+        ids, cfg = [str(i) for i in body.get("tracks") or []][:200], self.cfg
+        if not ids:
+            raise HttpError(400, "Choose a song first.")
+        if action == "undo":
+            back = library.bring_back(cfg, ids)
+            self.runner.publish({"type": "library"})
+            self.runner.update_libraries(library.paths_of(cfg, back))
+            return {"done": len(back)}
+        if action == "edit":
+            return self._edit(ids, body.get("values"), cfg)
+        paths = dict(zip(ids, (library.paths_of(cfg, [i]) for i in ids)))
+        paths = {i: p[0] for i, p in paths.items() if p}
+        if any(self.runner.working_on(p) for p in paths.values()):
+            raise HttpError(409, "This song is being worked on right now. Try again when it's done.")
+        if action == "delete":
+            with self.runner.files:
+                desktop.recycle([p for p in paths.values() if Path(p).exists()])
+            left = {i for i, p in paths.items() if Path(p).exists()}
+            paths = {i: p for i, p in paths.items() if i not in left}
+        else:
+            left = set()
+        gone = library.remove(cfg, paths)
+        if gone:
+            self.runner.publish({"type": "removed", "ids": gone})
+            self.runner.update_libraries([paths[i] for i in gone])
+        if left:
+            raise HttpError(409, f"Windows didn't delete {len(left)} of {len(left) + len(gone)} files. They may be open in another program.")
+        return {"done": len(gone)}
+
+    def _edit(self, ids: list[str], values, cfg) -> dict:
+        try:
+            values = edits.clean(values if isinstance(values, dict) else {})
+        except ValueError as e:
+            raise HttpError(400, str(e)) from None
+        if len(ids) > 1:
+            values.pop("title", None)                    # never the same title on several songs
+        if not values:
+            raise HttpError(400, "Nothing was changed.")
+        done, failed = [], []
+        for tid in ids:
+            a = library.load(cfg, tid)
+            try:
+                if not a:
+                    raise FileNotFoundError("the file is gone")
+                with self.runner.files:
+                    edits.apply(a, values, cfg)
+                    row = library.keep(cfg, a)
+            except Exception as e:  # noqa: BLE001
+                log.warning("Not changed: %s: %s", Path(a.path).name if a else tid, e)
+                failed.append(f"{a.title if a else tid} ({e})")
+                continue
+            done.append(a.path)
+            self.runner.publish({"type": "track", "track": row})
+        if done:
+            self.runner.update_libraries(done)
+        if failed:
+            raise HttpError(500, f"Couldn't change {', '.join(failed[:3])}")
+        return {"done": len(done)}
+
     def add_job(self, body: dict) -> dict:
         kind = body.get("kind")
         if kind == "get":
@@ -159,10 +247,9 @@ class App:
                 paths = library.outdated(self.cfg)
                 if not paths:
                     raise HttpError(400, "Every song is up to date.")
-                return {"jobs": [self.runner.add("analyze", f"{len(paths):,} songs from an older version", {"paths": paths}).id]}
-            if body.get("track"):
-                a = self.track(body["track"])
-                paths, title = [a.path], a.title
+                return {"jobs": [self.runner.add("analyze", self._update_title(paths), {"paths": paths}).id]}
+            if body.get("tracks"):
+                paths, title = self._chosen(body)
             else:
                 paths = [str(p).strip().strip('"') for p in body.get("paths", []) if str(p).strip()]
                 if not paths:
@@ -171,15 +258,12 @@ class App:
                 title = name if len(paths) == 1 else f"{name} and {len(paths) - 1} more"
             return {"jobs": [self.runner.add("analyze", title, {"paths": paths, "force": bool(body.get("force"))}).id]}
         if kind == "check":
-            a = self.track(body.get("track", ""))
-            return {"jobs": [self.runner.add("check", a.title, {"paths": [a.path],
+            paths, title = self._chosen(body)
+            return {"jobs": [self.runner.add("check", title, {"paths": paths,
                                                                 "link": str(body.get("link", "")).strip()}).id]}
-        if kind == "cover":
-            a = self.track(body.get("track", ""))
-            return {"jobs": [self.runner.add("cover", a.title, {"paths": [a.path]}).id]}
-        if kind == "restore":
-            a = self.track(body.get("track", ""))
-            return {"jobs": [self.runner.add("restore", a.title, {"paths": [a.path]}).id]}
+        if kind in ("cover", "restore"):
+            paths, title = self._chosen(body)
+            return {"jobs": [self.runner.add(kind, title, {"paths": paths}).id]}
         if kind == "export":
             targets = [t for t in body.get("targets", []) if t in settings.TARGETS]
             return {"jobs": [self.runner.add("export", "DJ software export", {"targets": targets}).id]}
@@ -375,6 +459,9 @@ class Handler(BaseHTTPRequestHandler):
             raise HttpError(400, "Bad request.")
         if path == "/api/jobs":
             return self._json(app.add_job(body))
+        m = re.match(r"^/api/tracks/(edit|remove|undo|delete)$", path)
+        if m:
+            return self._json(app.change_tracks(m.group(1), body))
         m = re.match(r"^/api/jobs/(\d+)/cancel$", path)
         if m:
             return self._json({"ok": app.runner.cancel(int(m.group(1)))})
@@ -433,6 +520,7 @@ def serve(config_path=None, port: int = 8765, open_window: bool = True, keep_run
         return
     app = App(config_path, port)
     server = make_server(app)
+    app.update_songs()
     log.info("DJ Track Tool is running at %s", url)
     if open_window:
         threading.Thread(target=desktop.open_window, args=(url,), daemon=True).start()

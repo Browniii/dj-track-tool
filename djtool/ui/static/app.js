@@ -6,7 +6,7 @@ const token = document.querySelector('meta[name=token]').content;
 const audio = $('audio');
 
 const S = {
-  tracks: [], byId: new Map(), list: [], jobs: new Map(), current: null, picked: null, section: -1, notation: 'camelot', canGet: false, rate: 150,
+  tracks: [], byId: new Map(), list: [], jobs: new Map(), current: null, picked: null, marks: new Set(), section: -1, notation: 'camelot', canGet: false, rate: 150,
   sort: { by: 'added', up: false }, mixes: false, logs: new Map(), openLogs: new Set(), sheet: null,
 };
 
@@ -44,11 +44,11 @@ async function api(path, body) {
 }
 
 let toastTimer;
-function toast(message) {
-  $('toast').textContent = message;
+function toast(message, action) {                                          // action: [label, what it does]
+  $('toast').replaceChildren(message, ...(action ? [el('button', { onclick: () => { $('toast').classList.remove('show'); action[1](); } }, action[0])] : []));
   $('toast').classList.add('show');
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => $('toast').classList.remove('show'), 2600 + message.length * 45);
+  toastTimer = setTimeout(() => $('toast').classList.remove('show'), (action ? 8000 : 2600) + message.length * 45);
 }
 const guard = fn => async (...a) => { try { return await fn(...a); } catch (e) { toast(e.message); } };
 
@@ -236,7 +236,6 @@ function refresh({ top = false } = {}) {
   const narrowed = filters.some(f => $(f).value) || S.mixes;
   $('clear').hidden = !narrowed;
   drawOutdated();
-  $('count').textContent = narrowed ? TEXT.some_tracks(S.list.length, S.tracks.length) : S.tracks.length ? TEXT.tracks(S.tracks.length) : '';
   $('spacer').style.height = `${S.list.length * ROW}px`;
   rows.querySelector('.empty')?.remove();
   if (!S.list.length) {
@@ -244,6 +243,8 @@ function refresh({ top = false } = {}) {
     rows.append(el('div', { class: 'empty' }, el('b', {}, title), line));
   }
   if (top) rows.scrollTop = 0;
+  if (S.marks.size) { const here = new Set(S.list.map(t => t.id)); for (const id of S.marks) if (!here.has(id)) S.marks.delete(id); }    // never act on songs you can't see
+  drawMarked();
   for (const n of pool) n.track = null;
   drawRows();
 }
@@ -294,15 +295,41 @@ const drawRows = idle(() => {
       key.textContent = keyText(t.key);
       key.style.setProperty('--k', hueOf(t.key.camelot));
     }
-    n.ariaSelected = String(t.id === S.picked);
+    n.ariaSelected = String(S.marks.size ? S.marks.has(t.id) : t.id === S.picked);
   });
   clearTimeout(thumbTimer);                                             // covers load when scrolling pauses, so they never slow it down
   thumbTimer = setTimeout(drawThumbs, 90);
 });
 rows.addEventListener('scroll', drawRows, { passive: true });
 new ResizeObserver(() => { drawRows(); placeGrips(); }).observe(rows);
-rows.addEventListener('click', e => { const t = e.target.closest('.row')?.track; if (t) select(t.id); });
-rows.addEventListener('dblclick', e => { const t = e.target.closest('.row')?.track; if (t) select(t.id, { autoplay: true }); });
+rows.addEventListener('click', e => {
+  const t = e.target.closest('.row')?.track;
+  if (!t) return;
+  if (e.shiftKey) return markTo(t);
+  if (e.ctrlKey) {
+    if (!S.marks.size && S.byId.has(S.picked)) S.marks.add(S.picked);
+    S.marks.delete(t.id) || S.marks.add(t.id);
+    S.picked = t.id;
+    return drawMarked();
+  }
+  unmark();
+  select(t.id);
+});
+rows.addEventListener('dblclick', e => { const t = e.target.closest('.row')?.track; if (t && !e.ctrlKey && !e.shiftKey) select(t.id, { autoplay: true }); });
+
+// Several songs at once: Ctrl+click, Shift+click, Ctrl+A
+function drawMarked() {
+  const n = S.marks.size;
+  $('count').textContent = n > 1 ? TEXT.marked(n) : $('clear').hidden ? (S.tracks.length ? TEXT.tracks(S.tracks.length) : '') : TEXT.some_tracks(S.list.length, S.tracks.length);
+  drawRows();
+}
+function unmark() { if (S.marks.size) { S.marks.clear(); drawMarked(); } }
+function markTo(t) {
+  const a = Math.max(0, S.list.findIndex(x => x.id === S.picked)), b = S.list.indexOf(t);
+  S.marks = new Set(S.list.slice(Math.min(a, b), Math.max(a, b) + 1).map(x => x.id));
+  drawMarked();
+}
+const chosen = t => S.marks.size > 1 && S.marks.has(t.id) ? S.list.filter(x => S.marks.has(x.id)) : [t];
 
 function reveal(i) {                                                    // scroll just enough to show row i
   const top = i * ROW, view = rows.clientHeight;
@@ -312,6 +339,7 @@ function reveal(i) {                                                    // scrol
 let pickTimer;
 function step(by) {
   if (!S.list.length) return;
+  unmark();
   const i = S.list.findIndex(t => t.id === S.picked), to = Math.min(S.list.length - 1, Math.max(0, i < 0 ? 0 : i + by));
   S.picked = S.list[to].id;
   reveal(to);
@@ -412,25 +440,36 @@ function putTrack(t) {                                                  // one t
 }
 
 // ---- right click ---------------------------------------------------------
-function openMenu(t, x, y) {
-  const M = TEXT.menu, job = body => guard(() => api('jobs', { track: t.id, ...body }));
-  const items = [
-    [M.play, () => select(t.id, { autoplay: true })],
-    [M.mixes, () => setMixes(true, t)],
-    t.artist && [M.artist(t.artist), () => { $('clear').click(); $('filter').value = `"${t.artist.replaceAll('"', ' ')}"`; refresh({ top: true }); }],
-    null,
-    [M.copy, guard(async () => { await navigator.clipboard.writeText([t.artist, t.title].filter(Boolean).join(' - ')); toast(M.copied); })],
-    [TEXT.d.explorer, guard(() => api(`track/${t.id}/reveal`, {}))],
-    [TEXT.details, () => openDetails(t.id)],
+const showOnly = text => { $('clear').click(); $('filter').value = `"${text.replaceAll('"', ' ')}"`; refresh({ top: true }); };
+function openMenu(t, x, y, field = 'title') {                           // field: the column that was clicked
+  const M = TEXT.menu, all = chosen(t), n = all.length, job = body => guard(() => api('jobs', { tracks: all.map(a => a.id), ...body }));
+  const genre = field === 'genres' && t.genres[0];
+  const change = [
+    [M.edit(n), () => openEdit(all, field), 'F2'],
     null,
     [TEXT.d.quality, job({ kind: 'check' })],
     [TEXT.d.redo, job({ kind: 'analyze', force: true })],
     [TEXT.d.cover, job({ kind: 'cover' })],
     [TEXT.d.restore, job({ kind: 'restore' })],
+    null,
+    [M.remove(n), () => removeSongs(all), 'Del'],
+    [M.delete(n), () => askDelete(all), 'Shift+Del'],
+  ];
+  const items = n > 1 ? change : [
+    [M.play, () => select(t.id, { autoplay: true })],
+    [M.mixes, () => setMixes(true, t)],
+    t.artist && [M.artist(t.artist), () => showOnly(t.artist)],
+    genre && [M.genre(genre), () => showOnly(genre)],
+    null,
+    [M.copy, guard(async () => { await navigator.clipboard.writeText([t.artist, t.title].filter(Boolean).join(' - ')); toast(M.copied); })],
+    [TEXT.d.explorer, guard(() => api(`track/${t.id}/reveal`, {}))],
+    [TEXT.details, () => openDetails(t.id)],
+    null,
+    ...change,
   ];
   const menu = $('menu');
-  menu.replaceChildren(...items.filter(i => i !== '').map(i => i
-    ? el('button', { role: 'menuitem', tabindex: '-1', onclick: () => { closeMenu(); i[1](); } }, i[0]) : el('hr')));
+  menu.replaceChildren(...items.filter(i => i === null || i).map(i => i
+    ? el('button', { role: 'menuitem', tabindex: '-1', onclick: () => { closeMenu(); i[1](); } }, i[0], i[2] && el('kbd', {}, i[2])) : el('hr')));
   menu.hidden = false;
   menu.style.left = `${Math.max(0, Math.min(x, innerWidth - menu.offsetWidth - 4))}px`;
   menu.style.top = `${Math.max(0, Math.min(y, innerHeight - menu.offsetHeight - 4))}px`;
@@ -441,15 +480,77 @@ function closeMenu() {
   $('menu').hidden = true;
   rows.focus({ focusVisible: false });
 }
+// Changes to songs go straight to the files, also while a long analysis runs. Many at once go in parts, so the count moves.
+async function changeSongs(action, songs, body = {}, part = 20) {
+  let done = 0;
+  for (let i = 0; i < songs.length; i += part) {
+    if (songs.length > part) toast(TEXT.file_of(i, songs.length));
+    done += (await api(`tracks/${action}`, { tracks: songs.slice(i, i + part).map(t => t.id), ...body })).done;
+  }
+  return done;
+}
+const removeSongs = guard(async songs => {
+  const n = await changeSongs('remove', songs, {}, 200);
+  toast(TEXT.menu.removed(n), [TEXT.menu.undo, guard(async () => { await changeSongs('undo', songs, {}, 200); })]);
+});
+function askDelete(songs) {
+  const M = TEXT.menu, n = songs.length;
+  openSheet('delete', M.delete_title(n), [
+    group([M.delete_line(n), M.delete_sub], el('ul', { class: 'names-list' }, ...songs.slice(0, 12).map(t => el('li', {}, [t.artist, t.title].filter(Boolean).join(' - '))),
+      n > 12 && el('li', {}, M.more(n - 12)))),
+  ], [
+    el('button', { class: 'btn danger', onclick: guard(async e => {
+      e.target.disabled = true;
+      if (songs.some(t => t.id === S.current?.id)) { blank(); audio.load(); }      // lets go of the file
+      try { toast(M.deleted(await changeSongs('delete', songs, {}, 40))); } finally { closeSheet(); if (!S.current && S.tracks.length) select(firstTrack()); }
+    }) }, M.delete_yes),
+    el('button', { class: 'btn', onclick: closeSheet }, M.cancel),
+  ]);
+}
+function removed(ids) {
+  const gone = new Set(ids), at = S.list.findIndex(t => gone.has(t.id)), lost = S.current && gone.has(S.current.id);
+  S.tracks = S.tracks.filter(t => !gone.has(t.id));
+  for (const id of ids) { S.byId.delete(id); S.marks.delete(id); }
+  if (lost) blank();
+  refresh();
+  if (!gone.has(S.picked) && !lost) return;
+  const next = S.list[Math.min(Math.max(at, 0), S.list.length - 1)];
+  S.picked = next?.id ?? null;
+  if (lost && next && S.sheet !== 'delete') select(next.id); else drawRows();
+}
+const openEdit = guard(async (songs, focus = 'title') => {
+  const E = TEXT.edit, n = songs.length, one = n === 1 && (S.current?.id === songs[0].id ? S.current : await api(`track/${songs[0].id}`)), was = {}, inputs = {};
+  const names = Object.keys(E.fields).filter(f => one || f !== 'title');
+  const value = { ...(one ? one.meta : {}), title: one.title, artist: one.artist, genres: one && one.genres.join(', ') };
+  const save = guard(async () => {
+    const values = Object.fromEntries(names.filter(f => inputs[f].value.trim() !== was[f]).map(f => [f, inputs[f].value]));
+    if (!Object.keys(values).length) return closeSheet();
+    button.disabled = true;
+    try { const done = await changeSongs('edit', songs, { values }); closeSheet(); toast(E.saved(done)); } finally { button.disabled = false; }
+  });
+  const button = el('button', { class: 'btn primary', onclick: save }, E.save);
+  openSheet('edit', E.title(n), [group([one ? one.title : E.many(n), one ? '' : E.many_sub], ...names.map(f => {
+    was[f] = String(value[f] ?? '');
+    inputs[f] = el('input', { id: `edit-${f}`, spellcheck: 'false', autocomplete: 'off', maxlength: 500, placeholder: one ? '' : E.keep,
+      onkeydown: e => { if (e.key === 'Enter') { e.preventDefault(); save(); } } });
+    inputs[f].value = was[f];
+    return el('div', { class: 'field' }, el('label', { for: `edit-${f}` }, E.fields[f], f === 'genres' && el('small', {}, E.genres_sub)), inputs[f]);
+  }))], [button, el('button', { class: 'btn', onclick: closeSheet }, TEXT.menu.cancel)]);
+  const first = inputs[focus] || inputs[names[0]];
+  first.focus();
+  first.select();
+});
+const FIELD_OF = { 'c-artist': 'artist', 'c-genre': 'genres' };
 addEventListener('contextmenu', e => {
   if (e.target.matches('input:not([type=range])')) return;              // text fields keep the normal menu with Paste
   e.preventDefault();
   if (S.sheet || $('menu').contains(e.target)) return;
   closeMenu();
-  let t, { clientX: x, clientY: y } = e;
+  let t, field = e.target.id === 'byline' ? 'artist' : 'title', { clientX: x, clientY: y } = e;
   if (e.target.closest('#deck')) t = S.current;
   else if (rows.contains(e.target)) {
     t = e.target.closest('.row')?.track;
+    field = FIELD_OF[e.target.closest('.row > *')?.classList[0]] || 'title';
     if (!t && e.button !== 2 && (t = S.byId.get(S.picked))) {           // the menu key on the keyboard
       const i = S.list.indexOf(t), box = rows.getBoundingClientRect();
       if (i < 0) return;
@@ -457,9 +558,9 @@ addEventListener('contextmenu', e => {
       x = box.left + 40;
       y = box.top + (i + 1) * ROW - rows.scrollTop;
     }
-    if (t) { clearTimeout(pickTimer); S.picked = t.id; drawRows(); }    // marks it without stopping what's playing
+    if (t) { clearTimeout(pickTimer); if (!S.marks.has(t.id)) unmark(); S.picked = t.id; drawRows(); }    // marks it without stopping what's playing
   }
-  if (t) openMenu(t, x, y);
+  if (t) openMenu(t, x, y, field);
 });
 addEventListener('pointerdown', e => { if (!$('menu').contains(e.target)) closeMenu(); }, true);
 for (const type of ['blur', 'resize']) addEventListener(type, closeMenu);
@@ -480,12 +581,20 @@ addEventListener('keydown', e => {
   if (e.key === 'Escape') {
     if (S.sheet) return closeSheet();
     if (e.target.id === 'filter' && e.target.value) { e.target.value = ''; refresh(); return toPicked(); }
+    unmark();
     return rows.focus();
   }
   if (S.sheet) return;
   if ((e.ctrlKey && e.key === 'f') || (e.key === '/' && !field)) { e.preventDefault(); $('filter').focus(); $('filter').select(); return; }
   if (e.target.id === 'filter' && ['ArrowDown', 'Enter'].includes(e.key)) { e.preventDefault(); rows.focus(); S.picked = null; return step(0); }
-  if (field || e.ctrlKey || e.metaKey || e.altKey) return;
+  if (field) return;
+  if (e.ctrlKey && e.key === 'a') { e.preventDefault(); S.marks = new Set(S.list.map(t => t.id)); return drawMarked(); }
+  const on = S.byId.get(S.picked);
+  if (on && ['F2', 'Delete'].includes(e.key) && !e.repeat) {
+    e.preventDefault();
+    return e.key === 'F2' ? openEdit(chosen(on)) : e.shiftKey ? askDelete(chosen(on)) : removeSongs(chosen(on));
+  }
+  if (e.ctrlKey || e.metaKey || e.altKey) return;
   const page = Math.max(1, Math.floor(rows.clientHeight / ROW) - 1);
   const action = {
     ' ': toggle, ArrowLeft: () => jump(-1), ArrowRight: () => jump(1), d: nextDrop, m: () => setMixes(!S.mixes),
@@ -581,6 +690,7 @@ function listen() {
     const m = JSON.parse(e.data);
     if (m.type === 'track') putTrack(m.track);
     if (m.type === 'library') loadTracks();
+    if (m.type === 'removed') removed(m.ids);
     if (m.type === 'cover') coverChanged(m.id);
     if (m.type === 'log' && S.openLogs.has(m.id)) {
       S.logs.get(m.id).push(m.line);
@@ -625,7 +735,7 @@ const status = (name, kind, line, wide) => el('div', { class: `status ${kind}${w
 $('open-details').onclick = () => openDetails(S.current.id);
 const openDetails = guard(async id => {
   const t = S.current?.id === id ? S.current : await api(`track/${id}`), D = TEXT.d;
-  const act = body => guard(async () => { await api('jobs', { track: t.id, ...body }); closeSheet(); });
+  const act = body => guard(async () => { await api('jobs', { tracks: [t.id], ...body }); closeSheet(); });
   openSheet('details', D.title, [
     el('img', { class: 'big-cover', alt: '', src: media(id, 'art'), onerror: e => e.target.remove() }),
     group([t.title, t.artist], facts([
@@ -641,6 +751,7 @@ const openDetails = guard(async id => {
       ...t.checks.map(c => status(D.check[c.name] || c.name, { pass: 'ok', fail: 'bad', warn: 'warn' }[c.status] || '', c.detail, true))),
     group([D.file, ''], facts([[D.format, qualityText(t)], [D.real, t.lossless && (t.fake == null ? D.real_unknown : t.fake ? D.real_fake : D.real_ok)], [D.path, t.path], [D.source, t.source]])),
   ], [
+    el('button', { class: 'btn', onclick: () => openEdit([t]) }, TEXT.menu.edit(1)),
     el('button', { class: 'btn', onclick: guard(() => api(`track/${t.id}/reveal`, {})) }, D.explorer),
     el('button', { class: 'btn', onclick: act({ kind: 'check' }) }, D.quality),
     el('button', { class: 'btn', onclick: act({ kind: 'analyze', force: true }) }, D.redo),

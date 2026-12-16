@@ -52,6 +52,13 @@ Serato, Rekordbox, Traktor and Engine DJ. See README.md for the user-facing desc
 - Saved per song in `library/originals` before the first change; no copy, no change. Own Serato cues/loops and a locked grid are
   kept, own comment goes behind `||`. "Own" = differs from the hash/text remembered in `written`. Found the hard way: the tool used to wipe them.
 
+## Editing and deleting (`edits.py`, `server.change_tracks`)
+- Edits go straight to the file and don't wait in the job queue; `Runner.files` keeps them and a job from writing at the same time. They are
+  stored in `Analysis.edits` ({now, was}) and put on top of every new analysis. *Put original tags back* drops them.
+- Remove moves the analysis to `library/removed` (Undo). Delete only ever uses the Recycle Bin (`desktop.recycle`): drives that aren't
+  "Fixed" are refused, because Windows would delete there for good.
+- Headless page tests: wait for things, not a fixed time. Right after the start the covers take the browser's connections.
+
 ## Soulseek on this PC
 - 0 results was NOT the account, Nicotine+ or Sockseek: login is answered, then every packet is dropped (ss: retransmits, nothing
   acknowledged), from Windows and WSL alike. The network most likely blocks it. Needs a test on another network.
@@ -66,7 +73,8 @@ Serato, Rekordbox, Traktor and Engine DJ. See README.md for the user-facing desc
 - `launcher/build.ps1` renames an open .exe to `.exe.old`; the new one deletes it at its next start.
 - Before that a closed window left the server up, and static files are read from disk: after code changes an old server showed a new page
   (missing covers, old tempo results). Now `App.outdated()` compares file times when the page opens and `restart()` execs itself.
-- Raise `Analysis.version` when results get better: the list then offers "Update N songs".
+- Raise `Analysis.version` when results get better: up to `AUTO_UPDATE` (25) old songs are then updated when the app opens, more only
+  through the button "Update N songs". (Only a button wasn't enough: the user saw the old BPM in the new app and took it for the old version.)
 - `ui/server.py` stdlib HTTP server on 127.0.0.1; every /api call needs the page's token, files are only
   reachable by track id. `ui/jobs.py` runs one job at a time through the same functions as the CLI;
   `util.progress()` marks steps and is where a job can be stopped. `ui/settings.py` whitelists settings.

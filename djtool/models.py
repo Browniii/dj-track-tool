@@ -65,6 +65,7 @@ class Analysis:
     backends: dict = field(default_factory=dict)      # which tool produced each field
     tempo: dict = field(default_factory=dict)         # one: share of beats one tempo explains, chosen: share the grid explains, sure
     quality: dict = field(default_factory=dict)       # lossless, kbps, score, fake (None = not checked)
+    edits: dict = field(default_factory=dict)         # what the user changed in the app, see edits.py
     version: int = 3
 
     def to_dict(self) -> dict:

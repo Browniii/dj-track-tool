@@ -57,6 +57,35 @@ def pick(kind: str) -> list[str]:
     return [ln.strip() for ln in _run(owner + body, timeout=None).splitlines() if ln.strip()]
 
 
+_RECYCLE = """
+$sig = @'
+using System; using System.Runtime.InteropServices;
+public static class Bin {
+  [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+  struct Op { public IntPtr hwnd; public uint func; public string from; public string to; public ushort flags; public int aborted; public IntPtr map; public string title; }
+  [DllImport("shell32.dll", CharSet = CharSet.Unicode)] static extern int SHFileOperation(ref Op op);
+  public static int Send(string from) {
+    var op = new Op { func = 3, from = from, flags = 0x0040 | 0x0010 | 0x0004 | 0x0400 | 0x4000 };
+    return SHFileOperation(ref op);
+  }
+}
+'@
+Add-Type -TypeDefinition $sig
+"""
+
+
+def recycle(paths: list[str | Path]) -> None:
+    """Move files to the Windows Recycle Bin. Never deletes for good: drives without a bin are refused,
+    and Windows itself asks first if it couldn't keep a file (flag 0x4000)."""
+    wins = [to_windows_path(p) for p in paths]
+    for drive in {w[:2] for w in wins}:
+        kind = _run(f"([IO.DriveInfo]{_quote(drive)}).DriveType") if drive[1:] == ":" else ""
+        if kind != "Fixed":
+            raise ValueError("This drive has no Recycle Bin, so the app doesn't delete from it. Use Show in Explorer.")
+    files = ",".join(map(_quote, wins))
+    _run(_RECYCLE + f"$null = [Bin]::Send((@({files}) -join [char]0) + [char]0)", timeout=None)
+
+
 def reveal(path: str | Path) -> None:
     win = to_windows_path(path)                  # file names can't contain double quotes on Windows
     _run(f"Start-Process explorer.exe -ArgumentList ('/select,\"' + {_quote(win)} + '\"')")
