@@ -30,37 +30,43 @@ def _setup_logging(cfg, verbose: bool):
     fh.setLevel(logging.DEBUG)
 
 
-def export(analyses, cfg, targets) -> None:
+def export_file(a, cfg, targets) -> None:
+    """What goes into the music file itself: tags, cover art, Serato data."""
     from . import artwork
-    from .exporters import engine, rekordbox, serato, tags, traktor
+    from .exporters import serato, tags
+    if not a.grid:
+        return
+    steps = [("tags", "tags", tags.write), ("tags", "cover art", artwork.embed), ("serato", "serato", serato.write)]
+    for target, what, write in steps:
+        if target in targets:
+            try:
+                write(a, cfg)
+            except Exception as e:  # noqa: BLE001
+                log.warning("%s: %s: %s", what, Path(a.path).name, e)
+
+
+def export_libraries(analyses, cfg, targets) -> None:
+    """The library files of the DJ programs. Rekordbox and Traktor files always contain every analyzed track."""
+    from .exporters import engine, rekordbox, traktor
+    if "rekordbox" in targets or "traktor" in targets:
+        everything = all_stored(cfg)
+        if "rekordbox" in targets:
+            rekordbox.write_all(everything, cfg)
+        if "traktor" in targets:
+            traktor.write_all(everything, cfg)
+    if "engine" in targets:
+        engine.write_all([a for a in analyses if a.grid], cfg)
+
+
+def export(analyses, cfg, targets) -> None:
     analyses = [a for a in analyses if a.grid]
     if not analyses:
         log.info("Nothing to export.")
         return
     progress("export")
     for a in analyses:
-        if "tags" in targets:
-            try:
-                tags.write(a, cfg)
-            except Exception as e:  # noqa: BLE001
-                log.warning("tags: %s: %s", Path(a.path).name, e)
-            try:
-                artwork.embed(a, cfg)
-            except Exception as e:  # noqa: BLE001
-                log.warning("cover art: %s: %s", Path(a.path).name, e)
-        if "serato" in targets:
-            try:
-                serato.write(a, cfg)
-            except Exception as e:  # noqa: BLE001
-                log.warning("serato: %s: %s", Path(a.path).name, e)
-    # library-wide files always contain every analyzed track
-    everything = all_stored(cfg)
-    if "rekordbox" in targets:
-        rekordbox.write_all(everything, cfg)
-    if "traktor" in targets:
-        traktor.write_all(everything, cfg)
-    if "engine" in targets:
-        engine.write_all(analyses, cfg)
+        export_file(a, cfg, targets)
+    export_libraries(analyses, cfg, targets)
 
 
 def cmd_get(args, cfg):

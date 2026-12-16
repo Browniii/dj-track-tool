@@ -125,6 +125,8 @@ def parse_candidates(text: str) -> list[Candidate]:
         if not isinstance(node, dict):
             return
         u = _get(node, "user") or user
+        if isinstance(u, dict):                  # Sockseek nests it: {"User": {"Username": ...}, "File": {...}}
+            u = _get(u, "user") or user
         f = _get(node, "file")
         if u and isinstance(f, str) and Path(f.replace("\\", "/")).suffix.lower() in AUDIO_EXTS:
             key = (u, f)

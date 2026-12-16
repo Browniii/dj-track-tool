@@ -49,7 +49,7 @@ DEFAULTS: dict = {
         "genre_threshold": 0.15,
         "max_genres": 4,
         "max_moods": 4,
-        "device": "cpu",
+        "device": "auto",                    # auto = graphics card for sections if there is one, or cpu
     },
 
     "energy": {

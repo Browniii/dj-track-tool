@@ -1,36 +1,48 @@
 """Wrappers around the analysis tools. Each returns plain Python data.
 
   beats     Beat This! (CPJKU, ISMIR 2024)          -> beats, downbeats
-  sections  All-In-One (mir-aidj, allin1 CLI)       -> labelled segments (+ beats)
+  sections  All-In-One (mir-aidj, own environment)  -> labelled segments (+ beats)
   key       Essentia KeyExtractor                    -> key per section
   genre     Essentia Discogs-EffNet (400 styles)     -> style scores
   mood      Essentia classification heads            -> mood scores
 """
 from __future__ import annotations
 
+import atexit
 import json
-import shutil
-import tempfile
+import os
+import signal
+import subprocess
+import threading
 from functools import lru_cache
 from pathlib import Path
 
 import numpy as np
 
 from . import keys as K
-from .util import log, run, which
+from .util import log, which
+
+# these have to be set before TensorFlow loads: no GPU search, no pages of startup messages
+os.environ.setdefault("TF_CPP_MIN_LOG_LEVEL", "3")
+os.environ.setdefault("CUDA_VISIBLE_DEVICES", "-1")
+os.environ.setdefault("OMP_WAIT_POLICY", "PASSIVE")       # waiting threads sleep instead of spinning
 
 # ----------------------------------------------------------------- beats ---
 
 
 @lru_cache(maxsize=1)
 def _beat_this_model(device: str):
-    from beat_this.inference import File2Beats
-    return File2Beats(checkpoint_path="final0", device=device, dbn=False)
+    import torch
+    from beat_this.inference import Audio2Beats
+    torch.set_num_threads(min(8, os.cpu_count() or 8))   # more doesn't help it and slows the steps running next to it
+    return Audio2Beats(checkpoint_path="final0", device=device, dbn=False)
 
 
 def beats_beat_this(path: Path, cfg) -> tuple[list[float], list[float]]:
-    f2b = _beat_this_model(cfg["analysis"].get("device", "cpu"))
-    beats, downbeats = f2b(str(path))
+    # hand over the samples: Beat This!'s own file loader needs TorchCodec with newer PyTorch
+    from .analysis import read_mono
+    track = _beat_this_model("cpu")                      # on a graphics card it runs in the section finder instead
+    beats, downbeats = track(read_mono(path), 44100)
     return [float(b) for b in beats], [float(d) for d in downbeats]
 
 
@@ -48,30 +60,71 @@ def allin1_exe(cfg) -> str | None:
     return which("allin1", cfg["tools"].get("allin1"))
 
 
-def run_allin1(path: Path, cfg, wav: Path | None = None) -> dict | None:
-    """Run the allin1 CLI (installed in its own environment) and read its JSON."""
-    exe = allin1_exe(cfg)
-    if not exe:
-        return None
-    work = Path(tempfile.mkdtemp(prefix="allin1-"))
-    try:
-        src = wav or path
-        run([exe, str(src), "-o", str(work / "out"), "--demix-dir", str(work / "demix"),
-             "--spec-dir", str(work / "spec"), "-d", cfg["analysis"].get("device", "cpu")],
-            timeout=1800, cwd=work)
-        js = next((work / "out").glob("*.json"), None)
-        return json.loads(js.read_text(encoding="utf-8")) if js else None
-    except Exception as e:  # noqa: BLE001
-        log.warning("allin1 failed: %s", e)
-        return None
-    finally:
-        shutil.rmtree(work, ignore_errors=True)
+class SectionFinder:
+    """All-In-One and Beat This! in allin1's own Python environment, kept open between tracks (see sections_worker.py).
+    Loading its models takes longer than using them on a graphics card."""
+
+    def __init__(self) -> None:
+        self._p: subprocess.Popen | None = None
+        self._lock = threading.Lock()
+        self.device = ""
+
+    def _start(self, cfg) -> None:
+        # the launcher script sits next to the Python it belongs to
+        python = Path(allin1_exe(cfg)).resolve().parent / "python"
+        env = {k: v for k, v in os.environ.items() if k != "CUDA_VISIBLE_DEVICES"}
+        self._p = subprocess.Popen(
+            [str(python), "-u", str(Path(__file__).with_name("sections_worker.py")), cfg["analysis"].get("device", "auto")],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, encoding="utf-8",
+            env=env, start_new_session=True)
+        self.device = self._answer()["ready"]
+        log.info("  beats and sections run on the %s", "graphics card" if self.device == "cuda" else "processor (slow)")
+
+    def _answer(self) -> dict:
+        line = self._p.stdout.readline()
+        if not line:
+            raise RuntimeError("the section finder stopped unexpectedly")
+        d = json.loads(line)
+        if "error" in d:
+            raise RuntimeError(d["error"])
+        return d
+
+    def find(self, wav: Path, cfg, sections: bool, beats: str) -> dict:
+        """Labelled segments, beats and downbeats; empty when it isn't installed or fails."""
+        if not allin1_exe(cfg):
+            return {}
+        with self._lock:
+            try:
+                if self._p is None or self._p.poll() is not None:
+                    self._start(cfg)
+                self._p.stdin.write(json.dumps({"wav": str(wav), "sections": sections, "beats": beats}) + "\n")
+                self._p.stdin.flush()
+                return self._answer()
+            except (OSError, RuntimeError, ValueError) as e:
+                log.warning("Section finder failed: %s", e)
+                return {}
+
+    def close(self) -> None:
+        """Stop it, also in the middle of a track, and give the graphics card its memory back."""
+        p, self._p = self._p, None
+        if p and p.poll() is None:
+            try:
+                os.killpg(p.pid, signal.SIGKILL)         # it has helper processes of its own
+            except (AttributeError, OSError):
+                p.kill()
+            p.wait()
+
+
+sections = SectionFinder()
+atexit.register(sections.close)
 
 
 # ------------------------------------------------------------------- key ---
 
 def has_essentia() -> bool:
     try:
+        import essentia
+        essentia.log.infoActive = False
         import essentia.standard  # noqa: F401
         return True
     except Exception:  # noqa: BLE001

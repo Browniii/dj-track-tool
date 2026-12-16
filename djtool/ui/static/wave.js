@@ -1,6 +1,5 @@
-// Draws the track: the full-width waveform, and the magnified view inside the lens.
-
-const css = (L, C, h, a = 1) => `oklch(${L} ${C} ${h} / ${a})`;
+// Draws the track: the whole waveform once, and the zoomed strip around the playhead.
+const BANDS = ['#2f6fe0', '#e8923a', '#f4f6f8'];                         // bass, mids, highs
 
 /** Beats from grid markers: straight tempo between markers, the same grid the DJ programs get. */
 export function beatsOf(grid, duration) {
@@ -21,142 +20,80 @@ export function beatsOf(grid, duration) {
   return out;
 }
 
+const fit = c => {                                                       // canvas pixels = screen pixels
+  const dpr = devicePixelRatio || 1, w = Math.round(c.clientWidth * dpr), h = Math.round(c.clientHeight * dpr);
+  if (c.width !== w || c.height !== h) { c.width = w; c.height = h; }
+  return [c.getContext('2d'), w, h, dpr];
+};
+
 export class Wave {
-  constructor(dim, lit, view) {
-    this.layers = [dim, lit];
-    this.view = view;
-    this.clearData();
+  constructor(whole, zoom) {
+    this.whole = whole;
+    this.zoom = zoom;
+    this.seconds = 12;
+    this.clear();
   }
 
-  clearData() { this.data = null; this.cols = 0; this.beats = []; this.duration = 0; this.lastView = ''; }
+  clear() { this.data = null; this.cols = 0; this.track = null; this.beats = []; this.draw(); this.drawZoom(0); }
+  setTrack(track, rate) { this.track = track; this.rate = rate; this.data = null; this.beats = beatsOf(track.grid, track.duration); this.draw(); }
+  setData(bytes) { this.data = bytes; this.cols = bytes.length / 3; this.draw(); }
 
-  load(bytes, rate, track, hueOf) {
-    this.data = bytes;
-    this.cols = bytes.length / 3;
-    this.rate = rate;
-    this.duration = track.duration;
-    this.beats = beatsOf(track.grid, track.duration);
-    this.regions = track.key_regions.length ? track.key_regions.map(r => ({ start: r.start, hue: hueOf(r.key.camelot) }))
-      : [{ start: 0, hue: hueOf(track.key.camelot) }];
-    this.lastView = '';
-    this.draw();
-  }
-
-  clear() { this.clearData(); this.draw(); }
-
-  hueAt(t) {
-    let h = this.regions[0].hue;
-    for (const r of this.regions) if (r.start <= t + 0.01) h = r.hue;
-    return h;
-  }
-
-  bassAt(t) {
-    if (!this.data) return 0;
-    const i = Math.min(this.cols - 1, Math.max(0, Math.floor(t * this.rate)));
-    let v = 0;
-    for (let k = 0; k < 6; k++) v = Math.max(v, this.data[Math.max(0, i - k) * 3] || 0);
-    return v / 255;
-  }
-
-  /** Loudest value per band (0..1) for n equal slices between two columns. */
-  slices(from, to, n) {
-    const out = [0, 1, 2].map(() => new Float32Array(n)), step = (to - from) / n, d = this.data;
-    for (let x = 0; x < n; x++) {
-      const a = Math.floor(from + x * step), b = Math.max(a + 1, Math.floor(from + (x + 1) * step));
-      for (let i = Math.max(0, a); i < b && i < this.cols; i++) {
-        for (let k = 0; k < 3; k++) out[k][x] = Math.max(out[k][x], d[i * 3 + k] / 255);
+  bars(g, from, to, w, h) {                                              // loudest value per pixel, three bands on top of each other
+    const step = (to - from) / w, d = this.data, mid = h / 2;
+    for (let k = 0; k < 3; k++) {
+      g.fillStyle = BANDS[k];
+      g.beginPath();
+      for (let x = 0; x < w; x++) {
+        const a = Math.floor(from + x * step), b = Math.min(this.cols, Math.max(a + 1, Math.floor(from + (x + 1) * step)));
+        if (a < 0) continue;                                             // before the track starts
+        let v = 0;
+        for (let i = a * 3 + k; i < b * 3; i += 3) if (d[i] > v) v = d[i];
+        if (v) { const y = v / 255 * mid * [1, 0.8, 0.6][k]; g.rect(x, mid - y, 1, y * 2); }
       }
+      g.fill();
     }
-    return out;
-  }
-
-  shape(g, v, mid, height) {                       // one mirrored band as a single outline
-    const n = v.length;
-    g.beginPath();
-    g.moveTo(0, mid);
-    for (let x = 0; x < n; x++) g.lineTo(x + 0.5, mid - v[x] * height);
-    g.lineTo(n, mid);
-    for (let x = n - 1; x >= 0; x--) g.lineTo(x + 0.5, mid + v[x] * height);
-    g.closePath();
-    g.fill();
   }
 
   draw() {
-    const dpr = Math.min(2, devicePixelRatio || 1);
-    const w = Math.round(this.layers[0].clientWidth * dpr), h = Math.round(this.layers[0].clientHeight * dpr);
-    if (!w || !h) return;
-    for (const c of this.layers) { c.width = w; c.height = h; }
-    const mid = h / 2;
-    if (!this.data) {                              // a quiet line while there is nothing to show
-      const g = this.layers[0].getContext('2d');
-      g.fillStyle = 'rgb(255 255 255 / .3)';
-      g.fillRect(0, mid - dpr, w, 2 * dpr);
-      return;
-    }
-    const soft = this.slices(0, this.duration * this.rate, w).map(v => {   // light smoothing: liquid, but every hit stays visible
-      const o = new Float32Array(w), at = x => v[Math.min(w - 1, Math.max(0, x))];
-      for (let x = 0; x < w; x++) o[x] = (at(x - 2) + 2 * at(x - 1) + 3 * v[x] + 2 * at(x + 1) + at(x + 2)) / 9;
-      return o;
-    });
-    this.layers.forEach((c, lit) => {
-      const g = c.getContext('2d');
-      const fill = (L, C, a) => {                  // colour follows the key along the track
-        const grad = g.createLinearGradient(0, 0, w, 0);
-        this.regions.forEach((r, i) => {
-          const x = Math.min(1, Math.max(0, r.start / this.duration));
-          if (i) grad.addColorStop(Math.max(0, x - 0.001), css(L, C, this.regions[i - 1].hue, a));
-          grad.addColorStop(x, css(L, C, r.hue, a));
-        });
-        return grad;
-      };
-      g.fillStyle = lit ? fill(0.72, 0.16, 0.95) : fill(0.7, 0.11, 0.42);
-      this.shape(g, soft[0], mid, mid * 0.96);
-      g.fillStyle = lit ? fill(0.87, 0.1, 0.95) : fill(0.84, 0.06, 0.42);
-      this.shape(g, soft[1], mid, mid * 0.8);
-      g.fillStyle = lit ? 'rgb(255 255 255 / .96)' : 'rgb(255 255 255 / .46)';
-      this.shape(g, soft[2], mid, mid * 0.72);
-    });
+    const [g, w, h] = fit(this.whole);
+    g.clearRect(0, 0, w, h);
+    if (this.data && w) this.bars(g, 0, this.track.duration * this.rate, w, h);
   }
 
-  /** The lens: about 5 seconds around t, with beats and bar numbers. */
-  drawLens(t, seconds = 5) {
-    const c = this.view, dpr = Math.min(2, devicePixelRatio || 1);
-    const w = Math.round(c.clientWidth * dpr), h = Math.round(c.clientHeight * dpr);
-    if (!this.data || !w || !h) return;
-    const stamp = `${t.toFixed(3)} ${w} ${h}`;
-    if (stamp === this.lastView) return;           // nothing moved
-    this.lastView = stamp;
-    if (c.width !== w || c.height !== h) { c.width = w; c.height = h; }
-    const g = c.getContext('2d'), from = t - seconds / 2, hue = this.hueAt(t);
+  drawZoom(t) {
+    const [g, w, h, dpr] = fit(this.zoom);
     g.clearRect(0, 0, w, h);
-    const mid = h * 0.53, n = Math.round(w / dpr / 1.5), half = h * 0.33;
-    const v = this.slices(from * this.rate, (from + seconds) * this.rate, n);
-    g.save();
-    g.scale(w / n, 1);
-    g.fillStyle = css(0.68, 0.17, hue);
-    this.shape(g, v[0], mid, half);
-    g.fillStyle = css(0.85, 0.11, hue);
-    this.shape(g, v[1], mid, half * 0.82);
-    g.fillStyle = '#fff';
-    this.shape(g, v[2], mid, half * 0.72);
-    g.restore();
-    g.font = `600 ${11.5 * dpr}px Mona, sans-serif`;
-    g.textAlign = 'center';
-    for (const b of this.beats) {
-      if (b.t < from - 0.1) continue;
-      if (b.t > from + seconds + 0.1) break;
-      const x = (b.t - from) / seconds * w, tall = h * (b.down ? 0.1 : 0.045);
-      g.fillStyle = `rgb(255 255 255 / ${b.down ? 0.95 : 0.5})`;
-      g.fillRect(x - dpr * 0.75, h * 0.17, dpr * 1.5, tall);
-      g.fillRect(x - dpr * 0.75, h * 0.9 - tall, dpr * 1.5, tall);
-      if (b.down) g.fillText(b.bar, x, h * 0.145);
+    if (!this.track || !w) return;
+    const from = t - this.seconds / 2, px = s => Math.round((s - from) / this.seconds * w), top = 15 * dpr;
+    for (const s of this.track.sections) {
+      if (!s.drop || s.end < from || s.start > from + this.seconds) continue;
+      g.fillStyle = 'rgb(255 138 61 / .16)';
+      g.fillRect(px(s.start), 0, px(s.end) - px(s.start), h);
     }
-    g.fillStyle = '#fff';
-    g.shadowColor = 'rgb(0 0 0 / .7)';
-    g.shadowBlur = 6 * dpr;
-    g.beginPath();
-    g.roundRect(w / 2 - 1.25 * dpr, h * 0.17, 2.5 * dpr, h * 0.73, 2 * dpr);
-    g.fill();
-    g.shadowBlur = 0;
+    if (this.data) {
+      g.save();
+      g.translate(0, top);
+      this.bars(g, from * this.rate, (from + this.seconds) * this.rate, w, h - top);
+      g.restore();
+    }
+    g.font = `${11 * dpr}px "Segoe UI", sans-serif`;
+    const everyBeat = this.seconds <= 20;
+    let lo = 0, hi = this.beats.length;                                  // first beat on screen
+    while (lo < hi) { const m = (lo + hi) >> 1; if (this.beats[m].t < from) lo = m + 1; else hi = m; }
+    for (let i = lo; i < this.beats.length && this.beats[i].t < from + this.seconds; i++) {
+      const b = this.beats[i], x = px(b.t);
+      if (!b.down && !everyBeat) continue;
+      g.fillStyle = b.down ? 'rgb(255 255 255 / .7)' : 'rgb(255 255 255 / .25)';
+      g.fillRect(x, b.down ? 0 : top, dpr, h);
+      if (b.down && (everyBeat || b.bar % 4 === 1)) g.fillText(b.bar, x + 4 * dpr, 11 * dpr);
+    }
+    for (const s of this.track.sections) {
+      if (s.start < from || s.start > from + this.seconds) continue;
+      g.fillStyle = s.drop ? '#ff8a3d' : '#58c98b';
+      g.fillRect(px(s.start), 0, 2 * dpr, h);
+      g.fillText(s.label, px(s.start) + 5 * dpr, h - 5 * dpr);
+    }
+    g.fillStyle = '#ff3b3b';
+    g.fillRect(Math.round(w / 2) - dpr, 0, 2 * dpr, h);
   }
 }

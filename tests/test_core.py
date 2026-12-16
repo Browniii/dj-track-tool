@@ -220,3 +220,19 @@ def test_candidate_parsing_and_ranking():
     assert ranked[0].ext == "flac" and "extended" in ranked[0].filename.lower()
     assert ranked[-1].bitrate == 128
     assert ranked[0].link == "slsk://u1/@@a/Music/Artist - Song (Extended Mix).flac"
+
+
+@pytest.mark.parametrize("indent", [None, 2])
+def test_sockseek_3_json(indent):
+    """Exact shape Sockseek 3.1 prints for --print json-all."""
+    import json
+
+    from djtool.soulseek import parse_candidates
+    def result(user, name, **extra):
+        return {"User": {"Username": user, "UploadSpeed": 1.5, "HasFreeUploadSlot": True},
+                "File": {"Length": 245, "Filename": name, "Size": 31000000, **extra}}
+    text = json.dumps([result("dj_one", "@@music\\A - B.flac", SampleRate=44100, BitDepth=16),
+                       result("dj_two", "x\\A - B.mp3", Bitrate=320)], indent=indent)
+    got = parse_candidates(text)
+    assert [(c.username, c.ext, c.length, c.bitrate) for c in got] == [("dj_one", "flac", 245, 0), ("dj_two", "mp3", 245, 320)]
+    assert got[0].link == "slsk://dj_one/@@music/A - B.flac"

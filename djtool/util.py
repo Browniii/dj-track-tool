@@ -9,6 +9,7 @@ import re
 import shutil
 import subprocess
 import time
+from functools import lru_cache
 from pathlib import Path
 from typing import Sequence
 
@@ -65,7 +66,8 @@ def require(name: str, configured: str | None = None) -> str:
 def run(cmd: Sequence[str], timeout: int | None = None, check: bool = True,
         cwd: str | Path | None = None) -> subprocess.CompletedProcess:
     """Run a command and capture text output."""
-    log.debug("run: %s", " ".join(map(str, cmd)))
+    shown = ["***" if i and str(cmd[i - 1]) in ("--pass", "--password") else str(c) for i, c in enumerate(cmd)]
+    log.debug("run: %s", " ".join(shown))       # never write the Soulseek password to the log
     args = list(map(str, cmd))
     p = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                          text=True, encoding="utf-8", errors="replace", cwd=cwd)
@@ -109,15 +111,25 @@ def to_windows_path(path: str | Path) -> str:
     p = str(path)
     if os.name == "nt":
         return str(Path(p).resolve())
-    if shutil.which("wslpath"):
-        try:
-            return run(["wslpath", "-w", p]).stdout.strip()
-        except Exception:  # noqa: BLE001
-            pass
+    folder, _, name = p.rpartition("/")
+    if folder and name:                                  # asking per folder keeps exports of big libraries fast
+        win = _windows_folder(folder)
+        if win:
+            return win.rstrip("\\") + "\\" + name
     m = re.match(r"^/mnt/([a-zA-Z])/(.*)$", p)
     if m:
         return f"{m.group(1).upper()}:\\" + m.group(2).replace("/", "\\")
     return p
+
+
+@lru_cache(maxsize=10000)
+def _windows_folder(folder: str) -> str:
+    if shutil.which("wslpath"):
+        try:
+            return run(["wslpath", "-w", folder]).stdout.strip()
+        except Exception:  # noqa: BLE001
+            pass
+    return ""
 
 
 def to_local_path(path: str) -> str:
@@ -142,11 +154,11 @@ def read_json(path: Path, default=None):
         return default
 
 
-def write_json(path: Path, data) -> None:
+def write_json(path: Path, data, indent: int | None = 2) -> None:
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(path.suffix + ".tmp")
-    tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+    tmp.write_text(json.dumps(data, indent=indent, ensure_ascii=False), encoding="utf-8")
     tmp.replace(path)
 
 

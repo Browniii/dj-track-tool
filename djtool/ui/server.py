@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import mimetypes
+import os
 import queue
 import re
 import secrets
@@ -49,11 +50,17 @@ class App:
         return C.load(self.config_path)
 
     # --- reading ----------------------------------------------------------
+    def _check_files(self) -> None:
+        if library.check_files(self.cfg):
+            self.runner.publish({"type": "library"})
+
     def state(self) -> dict:
         cfg = self.cfg
+        rows = library.tracks(cfg)
+        threading.Thread(target=self._check_files, daemon=True).start()
         return {"version": __version__, "notation": cfg["tags"]["key_notation"],
                 "can_get": bool(cfg["soulseek"]["username"] and cfg["soulseek"]["password"] and cfg["music_dir"]),
-                "jobs": [j.to_dict() for j in self.runner.jobs.values()], "tracks": library.tracks(cfg),
+                "jobs": [j.to_dict() for j in self.runner.jobs.values()], "tracks": rows, "keys": library.KEYS,
                 "waveform_rate": waveform.RATE}
 
     def track(self, tid: str):
@@ -137,6 +144,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", mime)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("X-Content-Type-Options", "nosniff")
+        if self.close_connection:                # say so, or the next request goes to a dead connection
+            self.send_header("Connection", "close")
         for k, v in ({"Cache-Control": "no-store"} | (headers or {})).items():
             self.send_header(k, v)
         self.end_headers()
@@ -315,7 +324,7 @@ class Handler(BaseHTTPRequestHandler):
 
 class Server(ThreadingHTTPServer):
     daemon_threads = True
-    allow_reuse_address = False
+    allow_reuse_address = os.name != "nt"     # else reopening the app right after closing it fails
 
     def handle_error(self, request, client_address):     # a closed window isn't an error
         log.debug("connection ended", exc_info=True)
@@ -346,7 +355,7 @@ def make_server(app: App) -> Server:
 
 
 def serve(config_path=None, port: int = 8765, open_window: bool = True, keep_running: bool = False) -> None:
-    url = f"http://localhost:{port}/"
+    url = f"http://127.0.0.1:{port}/"
     if _already_running(port):
         if open_window:
             desktop.open_window(url)

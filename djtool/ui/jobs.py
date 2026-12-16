@@ -9,21 +9,24 @@ import threading
 import time
 from pathlib import Path
 
-from .. import config as C
-from ..util import Cancelled, check_cancelled, iter_audio, log, on_progress
+from .. import backends, config as C
+from ..util import Cancelled, check_cancelled, file_id, iter_audio, log, on_progress, progress, read_json, write_json
+from . import library
 
 ANALYZE = ["sections", "beats", "key", "genre", "loudness", "metadata", "export"]
 STAGES = {"get": ["link", "search", "download", "verify", *ANALYZE], "analyze": ANALYZE,
           "check": ["link", "verify"], "export": ["export"], "models": ["models"]}
 KEEP = 40                     # finished jobs to remember
 MAX_LINES = 400
+LIBRARY_EVERY = 250           # tracks between updates of the Rekordbox/Traktor/Engine files in a long job
 
 
 class Job:
     def __init__(self, jid: int, kind: str, title: str, args: dict):
         self.id, self.kind, self.title, self.args = jid, kind, title, args
         self.state = "queued"                    # queued | running | done | failed | cancelled
-        self.stage = self.detail = self.error = ""
+        self.stage = self.detail = self.error = self.note = self.file = ""
+        self.eta = 0                             # seconds left, 0 = unknown
         self.index, self.total = 0, 0            # file 3 of 12
         self.lines: list[str] = []
         self.tracks: list[str] = []              # ids of tracks this job produced
@@ -32,9 +35,10 @@ class Job:
         self.cancel = threading.Event()
 
     def to_dict(self) -> dict:
-        d = {k: getattr(self, k) for k in ("id", "kind", "title", "state", "stage", "detail", "error", "index",
-                                           "total", "tracks", "checks", "created", "started", "finished")}
+        d = {k: getattr(self, k) for k in ("id", "kind", "title", "state", "stage", "detail", "error", "note",
+                                           "file", "eta", "index", "total", "checks", "created", "started", "finished")}
         d["stages"] = STAGES[self.kind]
+        d["tracks"] = self.tracks if len(self.tracks) == 1 else []      # thousands of ids would be sent on every step
         d["last_line"] = self.lines[-1] if self.lines else ""
         return d
 
@@ -63,9 +67,28 @@ class Runner:
         self._queue: queue.Queue[Job] = queue.Queue()
         self._listeners: set[queue.Queue] = set()
         self._lock = threading.Lock()
+        self._unwritten: list[str] = []          # analyzed, but not in the DJ programs' library files yet
         log.addHandler(_JobLog(self))
         self.thread = threading.Thread(target=self._loop, daemon=True, name="jobs")
+        self._resume()
         self.thread.start()
+
+    # --- surviving a restart ------------------------------------------------
+    @property
+    def _saved(self) -> Path:
+        return C.load(self.config_path).library / "queue.json"
+
+    def _remember(self) -> None:
+        """Note the unfinished jobs, so a closed app or a restarted PC doesn't lose a long one."""
+        with self._lock:
+            left = [{"kind": j.kind, "title": j.title, "args": j.args} for j in self.jobs.values()
+                    if not j.finished and j.kind in ("analyze", "get")]
+            write_json(self._saved, left)
+
+    def _resume(self) -> None:
+        for j in read_json(self._saved) or []:
+            if j.get("kind") in ("analyze", "get"):
+                self.add(j["kind"], j["title"], j["args"])
 
     # --- events -----------------------------------------------------------
     def listen(self) -> queue.Queue:
@@ -101,6 +124,7 @@ class Runner:
             finished = [j.id for j in self.jobs.values() if j.finished]
             for old in finished[:-KEEP]:
                 del self.jobs[old]
+        self._remember()
         self._changed(job)
         self._queue.put(job)
         return job
@@ -112,6 +136,7 @@ class Runner:
         job.cancel.set()
         if job.state == "queued":
             job.state, job.finished = "cancelled", time.time()
+            self._remember()
         self._changed(job)
         return True
 
@@ -143,57 +168,88 @@ class Runner:
                 log.exception("Job failed") if log.level <= logging.DEBUG else log.error("%s", e)
                 job.state, job.error = "failed", str(e)
             finally:
+                on_progress(step)                # from here on it can't be stopped halfway
+                try:
+                    if self._queue.empty():      # with more jobs waiting, the last one writes them all
+                        self._write_libraries()
+                        backends.sections.close()        # gives the graphics card its memory back
+                    library.save(C.load(self.config_path))
+                except Exception as e:  # noqa: BLE001
+                    job.state, job.error = "failed", str(e)
+                    log.error("Writing the DJ library files failed: %s", e)
                 on_progress(None)
                 job.finished = time.time()
                 self.current = None
+                self._remember()
                 self._changed(job)
-                if job.kind != "check":
-                    self.publish({"type": "library"})
 
-    @staticmethod
-    def _tid(a, cfg) -> str:
-        from ..analysis import store_path
-        return store_path(cfg, Path(a.path)).stem
+    def _write_libraries(self) -> None:
+        """Bring the Rekordbox, Traktor and Engine files up to date with what was analyzed since last time."""
+        if not self._unwritten:
+            return
+        from ..analysis import load_stored
+        from ..cli import export_libraries
+        cfg, paths = C.load(self.config_path), self._unwritten
+        progress("export")
+        fresh = [load_stored(cfg, Path(p)) for p in paths] if "engine" in cfg["export"]["targets"] else []
+        export_libraries([a for a in fresh if a], cfg, cfg["export"]["targets"])
+        self._unwritten = []
+
+    def _finish_track(self, job: Job, a, cfg) -> None:
+        """Tags go into the file right away: stopping a long job never loses finished tracks."""
+        from .. import waveform
+        from ..cli import export_file
+        progress("export")
+        export_file(a, cfg, cfg["export"]["targets"])
+        try:
+            waveform.get(Path(a.path), cfg)      # ready before the track is opened
+        except Exception as e:  # noqa: BLE001
+            log.debug("waveform: %s", e)
+        self._unwritten.append(a.path)
+        row = library.add(cfg, a)
+        job.tracks.append(row["id"])
+        self.publish({"type": "track", "track": row})
 
     def _do_get(self, job: Job, cfg) -> None:
         from ..analysis import load_stored
-        from ..cli import export
         from ..pipeline import get
         path = get(job.args["query"], cfg)
         a = load_stored(cfg, path) if path else None
         if not a:
             job.error = "No copy passed the checks. Open the log to see why each one was rejected."
             return
-        export([a], cfg, cfg["export"]["targets"])
-        job.tracks = [self._tid(a, cfg)]
+        self._finish_track(job, a, cfg)
         job.title = f"{a.artist} - {a.title}" if a.artist else a.title
 
     def _do_analyze(self, job: Job, cfg) -> None:
         from ..analysis import analyze
-        from ..cli import export
         files = list(iter_audio(job.args["paths"]))
-        job.total = len(files)
         if not files:
             job.error = "No audio files found there."
             return
-        done, failed = [], []
-        for i, f in enumerate(files, 1):
+        force, known = bool(job.args.get("force")), library.analyzed(cfg)
+        todo = files if force else [f for f in files if file_id(f) not in known]
+        skipped = len(files) - len(todo)
+        if skipped:
+            job.note = f"{skipped:,} of {len(files):,} files were analyzed before and were skipped." if todo else \
+                "Already analyzed." if skipped == 1 else f"All {skipped:,} files were analyzed before."
+            log.info("%s", job.note)
+        job.total, begin, failed = len(todo), time.monotonic(), []
+        for i, f in enumerate(todo, 1):
             check_cancelled()
-            job.index, job.detail = i, f.name
+            job.index, job.file = i, f.name
+            job.eta = int((time.monotonic() - begin) / (i - 1) * (len(todo) - i + 1)) if i > 1 else 0
             self._changed(job)
             log.info("=== %s", f.name)
             try:
-                a = analyze(f, cfg, force=bool(job.args.get("force")))
-                done.append(a)
-                job.tracks.append(self._tid(a, cfg))
-                self.publish({"type": "library"})
+                self._finish_track(job, analyze(f, cfg, force=force), cfg)
             except Exception as e:  # noqa: BLE001
                 log.error("Failed: %s: %s", f.name, e)
                 failed.append(f.name)
-        if done:
-            export(done, cfg, cfg["export"]["targets"])
+            if len(self._unwritten) >= LIBRARY_EVERY:
+                self._write_libraries()
         if failed:
-            job.error = (f"{len(failed)} of {len(files)} files failed: " if len(files) > 1 else "Failed: ") \
+            job.error = (f"{len(failed):,} of {len(todo):,} files failed: " if len(todo) > 1 else "Failed: ") \
                 + ", ".join(failed[:3]) + ("..." if len(failed) > 3 else "")
 
     def _do_check(self, job: Job, cfg) -> None:
@@ -218,6 +274,7 @@ class Runner:
         from ..analysis import all_stored
         from ..cli import export
         export(all_stored(cfg), cfg, job.args.get("targets") or cfg["export"]["targets"])
+        self._unwritten = []
 
     def _do_models(self, job: Job, cfg) -> None:
         import argparse

@@ -1,16 +1,13 @@
 import { TEXT } from './text.js';
-import { glass } from './glass.js';
-import { startField } from './field.js';
 import { Wave } from './wave.js';
 
 const $ = id => document.getElementById(id);
 const token = document.querySelector('meta[name=token]').content;
-const audio = $('audio'), stage = $('stage'), lens = $('lens');
-const still = matchMedia('(prefers-reduced-motion: reduce)');
+const audio = $('audio');
 
 const S = {
-  tracks: [], jobs: new Map(), current: null, section: undefined, notation: 'camelot', canGet: false, rate: 150,
-  sort: { by: 'added', up: false }, filter: '', mixes: false, logs: new Map(), openLogs: new Set(), sheet: null,
+  tracks: [], byId: new Map(), list: [], jobs: new Map(), current: null, picked: null, section: -1, notation: 'camelot', canGet: false, rate: 150,
+  sort: { by: 'added', up: false }, mixes: false, logs: new Map(), openLogs: new Set(), sheet: null,
 };
 
 // ---- small helpers -------------------------------------------------------
@@ -27,12 +24,12 @@ const el = (tag, props = {}, ...kids) => {
   return e;
 };
 const mmss = t => `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, '0')}`;
+const idle = fn => { let due; return () => { due ??= requestAnimationFrame(() => { due = null; fn(); }); }; };     // at most once a frame
 const media = (id, part) => `/api/track/${id}/${part}?t=${encodeURIComponent(token)}`;
 const keyText = k => k?.[S.notation] || '';
 const bpmText = t => t.variable && Math.round(t.bpm_min) !== Math.round(t.bpm_max)
   ? `${Math.round(t.bpm_min)}–${Math.round(t.bpm_max)}` : String(Math.round(t.bpm * 10) / 10);
-const HUE_NONE = 265;
-const hueOf = camelot => camelot ? (parseInt(camelot) * 30 + 25) % 360 : HUE_NONE;     // one step round the wheel = 30 degrees
+const hueOf = camelot => camelot ? (parseInt(camelot) * 30 + 25) % 360 : 0;     // one step round the wheel = 30 degrees
 
 async function api(path, body) {
   let r;
@@ -54,60 +51,34 @@ function toast(message) {
 }
 const guard = fn => async (...a) => { try { return await fn(...a); } catch (e) { toast(e.message); } };
 
-// ---- light, waveform, lens -----------------------------------------------
-const wave = new Wave($('wave-dim'), $('wave-lit'), $('lens-view'));
-const light = { hue: HUE_NONE, target: HUE_NONE, pulse: 0 };
-startField($('field'), () => light);
-
-const pos = { x: 0, v: 0, drag: null, last: 0 };            // the lens is on a spring
+// ---- player --------------------------------------------------------------
+const wave = new Wave($('wave'), $('zoom'));
 const duration = () => S.current?.duration || 0;
-const now = () => pos.drag ?? audio.currentTime ?? 0;
-
-function tick(time) {
-  requestAnimationFrame(tick);
-  const dt = Math.min(0.04, (time - pos.last) / 1000 || 0.016);
-  pos.last = time;
-  if (light.hue !== light.target) {                          // turn the short way round the colour wheel
-    const d = ((light.target - light.hue + 540) % 360) - 180;
-    light.hue = Math.abs(d) < 0.4 || still.matches ? light.target : (light.hue + d * Math.min(1, dt * 3.2) + 360) % 360;
-    document.documentElement.style.setProperty('--hue', light.hue.toFixed(1));
-  }
-  const bass = S.current && !audio.paused ? wave.bassAt(audio.currentTime) : 0;
-  light.pulse += (bass - light.pulse) * Math.min(1, dt * (bass > light.pulse ? 14 : 3));
-  if (!S.current) return;
-
-  const t = now(), width = stage.clientWidth, goal = t / duration() * width;
-  if (still.matches) { pos.x = goal; pos.v = 0; } else {
-    for (let i = 0; i < 2; i++) { pos.v += ((goal - pos.x) * 210 - pos.v * 25) * dt / 2; pos.x += pos.v * dt / 2; }
-  }
-  const half = lens.offsetWidth / 2, stretch = Math.min(0.14, Math.abs(pos.v) / 9000);
-  const x = Math.min(width - half - 12, Math.max(half + 12, pos.x));
-  lens.style.transform = `translateX(${x.toFixed(2)}px) scale(${(1 + stretch).toFixed(4)},${(1 - stretch * 0.55).toFixed(4)})`;
-  stage.style.setProperty('--at', (Math.min(1, Math.max(0, pos.x / width)) * 100).toFixed(3));
-  wave.drawLens(t);
-  showTime(t);
-}
+const play = () => audio.play().catch(e => { if (e.name !== 'AbortError') toast(TEXT.playback_failed); });
+const toggle = () => { if (S.current) audio.paused ? play() : audio.pause(); };
+const seek = t => { if (S.current) { audio.currentTime = Math.min(duration() - 0.05, Math.max(0, t)); showTime(); } };
 
 let shown = '';
-function showTime(t) {
-  const text = mmss(t);
+const showTime = idle(() => {
+  if (!S.current) return;
+  const t = audio.currentTime, text = mmss(t);
+  wave.drawZoom(t);
+  $('playhead').style.transform = `translateX(${(t / duration() * $('overview').clientWidth).toFixed(1)}px)`;
   if (text !== shown) {
     shown = text;
     $('clock').replaceChildren(text, el('i', {}, ` / ${mmss(duration())}`));
-    stage.setAttribute('aria-valuenow', Math.round(t));
-    stage.setAttribute('aria-valuetext', text);
+    $('overview').setAttribute('aria-valuenow', Math.round(t));
+    $('overview').setAttribute('aria-valuetext', text);
   }
   const i = S.current.sections.findIndex(s => t >= s.start - 0.02 && t < s.end - 0.02);
   if (i !== S.section) {
+    $('sections').children[S.section]?.classList.remove('on');
+    $('sections').children[i]?.classList.add('on');
     S.section = i;
-    [...$('sections').children].forEach((b, k) => b.classList.toggle('on', k === i));
   }
-}
+  if (!audio.paused) showTime();                                         // keeps drawing only while something plays
+});
 
-// ---- player --------------------------------------------------------------
-const play = () => audio.play().catch(e => { if (e.name !== 'AbortError') toast(TEXT.playback_failed); });
-const seek = t => { if (S.current) audio.currentTime = Math.min(duration() - 0.05, Math.max(0, t)); };
-const toggle = () => { if (S.current) audio.paused ? play() : audio.pause(); };
 function jump(step) {
   const s = S.current?.sections, t = audio.currentTime;
   if (!s) return;
@@ -121,9 +92,11 @@ function nextDrop() {
 function playIcon() {
   $('play').querySelector('use').setAttribute('href', audio.paused ? '#i-play' : '#i-pause');
   $('play').ariaLabel = $('play').title = audio.paused ? TEXT.play : TEXT.pause;
+  showTime();
 }
-audio.addEventListener('play', playIcon);
-audio.addEventListener('pause', playIcon);
+for (const e of ['play', 'pause']) audio.addEventListener(e, playIcon);
+audio.addEventListener('seeked', () => showTime());
+audio.addEventListener('error', () => { if (S.current && audio.getAttribute('src')) toast(TEXT.playback_failed); });
 $('play').onclick = toggle;
 $('prev').onclick = () => jump(-1);
 $('next').onclick = () => jump(1);
@@ -132,239 +105,341 @@ $('drop').onclick = nextDrop;
 function setVolume(v) {
   audio.volume = v ** 2;                                                // feels even to the ear
   $('volume').value = v;
-  $('volume').style.setProperty('--v', `${v * 100}%`);
   localStorage.volume = v;
 }
 $('volume').oninput = e => setVolume(+e.target.value);
 
-// drag anywhere on the waveform; on the lens itself the grip point stays under the pointer
-stage.addEventListener('pointerdown', e => {
-  if (!S.current || e.button || e.target.closest('.sections')) return;
-  stage.setPointerCapture(e.pointerId);
-  const box = stage.getBoundingClientRect(), onLens = e.target.closest('.lens');
-  const grip = onLens ? e.clientX - box.left - now() / duration() * box.width : 0;
-  const move = ev => { pos.drag = Math.min(duration() - 0.05, Math.max(0, (ev.clientX - box.left - grip) / box.width * duration())); };
-  const up = () => {
-    stage.removeEventListener('pointermove', move);
-    stage.removeEventListener('pointerup', up);
-    stage.removeEventListener('pointercancel', up);
-    if (pos.drag != null) seek(pos.drag);
-    pos.drag = null;
-  };
-  if (!onLens) move(e);
-  stage.addEventListener('pointermove', move);
-  stage.addEventListener('pointerup', up);
-  stage.addEventListener('pointercancel', up);
-});
-
-addEventListener('keydown', e => {
-  if (e.key === 'Escape' && S.sheet) return closeSheet();
-  if (e.target.closest('input, textarea') || S.sheet || e.ctrlKey || e.metaKey || e.altKey) return;
-  if (e.key === ' ' && !e.target.closest('button')) { e.preventDefault(); toggle(); }
-  else if (e.key === 'ArrowLeft') jump(-1);
-  else if (e.key === 'ArrowRight') jump(1);
-  else if (e.key === 'd') nextDrop();
-  else if (e.key === '/') { e.preventDefault(); $('filter').focus(); }
-  else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
-    const list = visible(), i = list.findIndex(t => t.id === S.current?.id);
-    const t = list[Math.min(list.length - 1, Math.max(0, i + (e.key === 'ArrowDown' ? 1 : -1)))];
-    if (!t) return;
-    e.preventDefault();
-    select(t.id).then(() => $('rows').querySelector('[aria-selected=true]')?.scrollIntoView({ block: 'nearest' }));
-  }
-});
-
-// ---- deck ----------------------------------------------------------------
-function cover(node, id) {
-  const img = new Image();
-  node.dataset.id = id;
-  node.style.backgroundImage = '';
-  node.classList.add('none');
-  img.onload = () => {
-    if (node.dataset.id !== id) return;
-    node.style.backgroundImage = `url("${img.src}")`;
-    node.classList.remove('none');
-  };
-  img.src = media(id, 'art');
+function dragOn(node, at, onPress) {                                    // the position follows the pointer straight away
+  node.addEventListener('pointerdown', e => {
+    if (!S.current || e.button) return;
+    node.setPointerCapture(e.pointerId);
+    const from = audio.currentTime, x0 = e.clientX, box = node.getBoundingClientRect();
+    const move = ev => seek(at(ev.clientX, box, from, x0));
+    if (onPress) move(e);
+    node.addEventListener('pointermove', move);
+    node.addEventListener('lostpointercapture', () => node.removeEventListener('pointermove', move), { once: true });
+  });
 }
+dragOn($('overview'), (x, box) => (x - box.left) / box.width * duration(), true);
+dragOn($('zoom'), (x, box, from, x0) => from - (x - x0) / box.width * wave.seconds);
+$('zoom').addEventListener('wheel', e => {
+  e.preventDefault();
+  wave.seconds = Math.min(60, Math.max(3, wave.seconds * (e.deltaY > 0 ? 1.25 : 0.8)));
+  showTime();
+}, { passive: false });
 
+// ---- the selected track --------------------------------------------------
 let wanted = 0;
-const select = guard(async (id, { reload = false } = {}) => {
-  if (S.current?.id === id && !reload) return;
-  const mine = ++wanted;
-  const [track, bytes] = await Promise.all([api(`track/${id}`),
-    fetch(media(id, 'waveform')).then(async r => r.ok ? new Uint8Array(await r.arrayBuffer()) : null)]);
+const select = guard(async (id, { reload = false, autoplay = false } = {}) => {
+  if (S.current?.id === id && !reload) {
+    if (S.picked !== id) { S.picked = id; drawRows(); }
+    if (autoplay) play();
+    return;
+  }
+  const mine = ++wanted, goOn = autoplay || !audio.paused, keep = reload ? audio.currentTime : 0;
+  if (!reload) S.picked = id;
+  drawRows();
+  const track = await api(`track/${id}`);
   if (mine !== wanted) return;                                          // another track was picked meanwhile
-  const keep = reload ? audio.currentTime : 0, wasPlaying = reload && !audio.paused;
-  audio.pause();
   S.current = track;
+  S.section = -1;
   shown = '';
   localStorage.track = id;
-  $('deck').classList.remove('blank');
   document.title = `${track.artist ? `${track.artist} - ` : ''}${track.title}`;
   $('title').textContent = track.title;
   $('byline').textContent = track.artist || TEXT.unknown_artist;
-  cover($('cover'), id);
   const keys = track.key_regions.map(r => keyText(r.key)).filter((k, i, a) => k && k !== a[i - 1]);
-  const facts = {
-    bpm: bpmText(track), key: keys.length > 2 ? `${keys[0]} +${keys.length - 1}` : keys.join(TEXT.key_change) || keyText(track.key),
+  const info = {
+    bpm: bpmText(track), key: keyText(track.key) + (keys.length > 1 ? ` +${keys.length - 1}` : ''),
     energy: track.energy, lufs: track.lufs?.toFixed(1),
   };
-  $('facts').replaceChildren(...Object.entries(facts).filter(f => f[1])
-    .map(([k, v]) => el('div', { class: k }, el('dt', {}, TEXT.facts[k]), el('dd', {}, v))));
-  light.target = hueOf(track.key.camelot);
-  if (bytes) wave.load(bytes, S.rate, track, hueOf); else wave.clear();
-  drawSections();
+  $('facts').replaceChildren(...Object.entries(info).filter(f => f[1]).map(([k, v]) => el('div', {}, el('dt', {}, TEXT.facts[k]), el('dd', {}, v))));
+  wave.setTrack(track, S.rate);
+  $('sections').replaceChildren(...track.sections.map(s => {
+    const key = keyText(s.key);
+    return el('button', {
+      class: s.drop ? 'drop' : '', title: `${s.label}, ${mmss(s.start)}${key ? `, ${key}` : ''}`, onclick: () => seek(s.start),
+      style: { left: `${s.start / track.duration * 100}%`, width: `${(s.end - s.start) / track.duration * 100}%` },
+    }, track.key_regions.length > 1 ? `${s.label} ${key}` : s.label);
+  }));
   const drops = track.sections.some(s => s.drop);
   $('drop').textContent = drops ? TEXT.next_drop : TEXT.no_drops;
+  for (const b of ['play', 'prev', 'next', 'open-details']) $(b).disabled = false;
   $('drop').disabled = !drops;
-  stage.setAttribute('aria-valuemax', Math.round(track.duration));
-  stage.classList.remove('enter');
-  void stage.offsetWidth;                                               // restart the entrance
-  stage.classList.add('enter');
+  $('overview').setAttribute('aria-valuemax', Math.round(track.duration));
   audio.src = media(id, 'audio');
   if (keep) audio.currentTime = keep;
-  if (wasPlaying) play();
-  drawRows();
+  if (goOn) play();
+  showTime();
+  if (S.mixes) refresh();
+  const r = await fetch(media(id, 'waveform'));                         // playing never waits for the picture
+  if (r.ok && mine === wanted) {
+    const bytes = new Uint8Array(await r.arrayBuffer());
+    if (mine === wanted) { wave.setData(bytes); showTime(); }
+  }
 });
 
-function drawSections() {
-  const t = S.current, w = stage.clientWidth, changes = t.key_regions.length > 1;
-  $('sections').replaceChildren(...t.sections.map(s => {
-    const px = (s.end - s.start) / t.duration * w, key = keyText(s.key);
-    return el('button', {
-      class: `${s.drop ? 'drop' : ''} ${px < 44 ? 'tiny' : px < 104 ? 'small' : ''}`,
-      title: `${s.label}, ${mmss(s.start)}${key ? `, ${key}` : ''}`, onclick: () => seek(s.start),
-      style: { left: `${s.start / t.duration * 100}%`, width: `${(s.end - s.start) / t.duration * 100}%` },
-    }, el('span', {}, el('b', {}, s.label), changes && el('em', {}, key)));
-  }));
-  S.section = undefined;
-}
-
 function blank() {
-  S.current = null;
+  S.current = S.picked = null;
   wanted++;
   audio.pause();
   audio.removeAttribute('src');
-  $('deck').classList.add('blank');
   $('title').textContent = TEXT.blank_title;
   $('byline').textContent = TEXT.blank_line;
+  $('drop').textContent = TEXT.next_drop;
+  $('clock').textContent = '';
+  $('facts').replaceChildren();
   $('sections').replaceChildren();
-  light.target = HUE_NONE;
+  for (const b of ['play', 'prev', 'next', 'drop', 'open-details']) $(b).disabled = true;
   wave.clear();
 }
-new ResizeObserver(() => { wave.draw(); if (S.current) drawSections(); }).observe(stage);
+new ResizeObserver(idle(() => { wave.draw(); showTime(); })).observe($('overview'));
 
 // ---- library -------------------------------------------------------------
-const COLS = [['art', ''], ['track', 'title'], ['shape', ''], ['bpm', 'bpm'], ['key', 'key'], ['energy', 'energy_score'], ['genre', 'genre'], ['length', 'duration']];
-const value = {
-  key: t => t.key.camelot ? parseInt(t.key.camelot) * 2 + (t.key.camelot.endsWith('B') ? 1 : 0) : 99,
-  genre: t => (t.genres[0] || '~').toLowerCase(), title: t => t.title.toLowerCase(), added: t => t.added,
-  bpm: t => t.bpm, energy_score: t => t.energy_score, duration: t => t.duration,
-};
+// Only the rows on screen exist in the page, so 50 or 50,000 tracks feel the same.
+const ROW = 28, rows = $('rows'), pool = [];
+const names = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' }), date = new Intl.DateTimeFormat(undefined, { dateStyle: 'short' });
+const COLS = [['title', 'title'], ['artist', 'artist'], ['bpm', 'bpm', 1], ['key', 'key'], ['energy', 'energy'], ['drops', 'drops', 1], ['genre', 'genre'],
+  ['lufs', 'lufs', 1], ['length', 'duration', 1], ['added', 'added', 1]];
+const DIM = ['artist', 'genre', 'lufs', 'added', 'drops'];
+const keyOrder = t => t.key.camelot ? parseInt(t.key.camelot) * 2 + (t.key.camelot.endsWith('B') ? 1 : 0) : 99;
+const number = { bpm: t => t.bpm, key: keyOrder, energy: t => t.energy_score, drops: t => t.drops, lufs: t => t.lufs ?? -99, duration: t => t.duration, added: t => t.added };
+const words = { title: t => t.title, artist: t => t.artist, genre: t => t.genres[0] || '￿' };
 
+function remember(t) {                                                  // the searchable text is made once, not on every key press
+  t.text = `${t.artist} ${t.title} ${t.genres.join(' ')} ${t.moods.join(' ')} ${t.key.camelot} ${t.key.musical}`.toLowerCase();
+  S.byId.set(t.id, t);
+  return t;
+}
 function mixesWith(a, b) {                                              // same key, one step round the wheel, or relative major/minor
   const ka = a.key.camelot, kb = b.key.camelot;
   if (!ka || !kb || a.id === b.id) return false;
   const d = Math.abs(parseInt(ka) - parseInt(kb)), step = Math.min(d, 12 - d);
-  const tempo = [0.5, 1, 2].some(k => Math.abs(b.bpm * k / a.bpm - 1) <= 0.06);
-  return tempo && (ka.at(-1) === kb.at(-1) ? step <= 1 : step === 0);
+  return (ka.at(-1) === kb.at(-1) ? step <= 1 : step === 0) && [0.5, 1, 2].some(k => Math.abs(b.bpm * k / a.bpm - 1) <= 0.06);
 }
 
-function visible() {
-  const words = S.filter.toLowerCase().split(/\s+/).filter(Boolean);
-  const { by, up } = S.sort, get = value[by];
-  return S.tracks.filter(t => {
-    const text = `${t.artist} ${t.title} ${t.genres.join(' ')} ${t.moods.join(' ')} ${keyText(t.key)} ${Math.round(t.bpm)} ${t.energy}`.toLowerCase();
-    return words.every(w => text.includes(w)) && (!S.mixes || !S.current || t.id === S.current.id || mixesWith(S.current, t));
-  }).sort((a, b) => {
-    const x = get(a), y = get(b);
-    return (x < y ? -1 : x > y ? 1 : 0) * (up ? 1 : -1);
-  });
+const filters = ['filter', 'bpm-from', 'bpm-to', 'key', 'energy'];
+function refresh({ top = false } = {}) {
+  const find = ($('filter').value.toLowerCase().match(/"[^"]+"|[^\s"]+/g) || []).map(w => w.replaceAll('"', '')), key = $('key').value, energy = $('energy').value;
+  const from = +$('bpm-from').value || 0, to = +$('bpm-to').value || Infinity, mix = S.mixes && (S.mixWith || S.current);
+  const { by, up } = S.sort, dir = up ? 1 : -1;
+  S.list = S.tracks.filter(t => t.bpm >= from && t.bpm <= to && (!key || t.key.camelot === key) && (!energy || t.energy === energy)
+    && find.every(w => t.text.includes(w)) && (!mix || t.id === mix.id || mixesWith(mix, t)));
+  const get = words[by] || number[by];
+  S.list.sort(words[by] ? (a, b) => names.compare(get(a), get(b)) * dir : (a, b) => (get(a) - get(b)) * dir);
+  const narrowed = filters.some(f => $(f).value) || S.mixes;
+  $('clear').hidden = !narrowed;
+  $('count').textContent = narrowed ? TEXT.some_tracks(S.list.length, S.tracks.length) : S.tracks.length ? TEXT.tracks(S.tracks.length) : '';
+  $('spacer').style.height = `${S.list.length * ROW}px`;
+  rows.querySelector('.empty')?.remove();
+  if (!S.list.length) {
+    const [title, line] = S.tracks.length ? TEXT.empty_filter : TEXT.empty_library;
+    rows.append(el('div', { class: 'empty' }, el('b', {}, title), line));
+  }
+  if (top) rows.scrollTop = 0;
+  for (const n of pool) n.track = null;
+  drawRows();
 }
-const note = ([title, line]) => el('div', { class: 'empty' }, el('b', {}, title), line);
+
+function makeRow() {
+  const n = el('div', { class: 'row', role: 'option' }, ...COLS.map(([name, , num]) =>
+    el('div', { class: `c-${name}${num ? ' num' : ''}${DIM.includes(name) ? ' dim' : ''}` }, name === 'key' && el('span', { class: 'keyed' }))));
+  n.cells = [...n.children];
+  pool.push(n);
+  rows.append(n);
+}
+const drawRows = idle(() => {
+  const first = Math.max(0, Math.floor(rows.scrollTop / ROW) - 4), count = Math.ceil(rows.clientHeight / ROW) + 9;
+  while (pool.length < count) makeRow();
+  const size = pool.length;
+  pool.forEach((n, p) => {
+    const i = first + ((p - first) % size + size) % size, t = i < first + count ? S.list[i] : null;      // a row keeps its node while on screen
+    n.hidden = !t;
+    if (!t) return;
+    if (n.index !== i) { n.index = i; n.style.transform = `translateY(${i * ROW}px)`; n.classList.toggle('odd', i % 2 === 1); }
+    if (n.track !== t) {
+      n.track = t;
+      const texts = [t.title, t.artist, bpmText(t), null, t.energy, t.drops || '', t.genres[0] || '', t.lufs?.toFixed(1) ?? '', mmss(t.duration), date.format(t.added * 1000)];
+      texts.forEach((v, k) => { if (v !== null) n.cells[k].textContent = v; });
+      const key = n.cells[3].firstChild;
+      key.textContent = keyText(t.key);
+      key.style.setProperty('--k', hueOf(t.key.camelot));
+    }
+    n.ariaSelected = String(t.id === S.picked);
+  });
+});
+rows.addEventListener('scroll', drawRows, { passive: true });
+new ResizeObserver(drawRows).observe(rows);
+rows.addEventListener('click', e => { const t = e.target.closest('.row')?.track; if (t) select(t.id); });
+rows.addEventListener('dblclick', e => { const t = e.target.closest('.row')?.track; if (t) select(t.id, { autoplay: true }); });
+
+function reveal(i) {                                                    // scroll just enough to show row i
+  const top = i * ROW, view = rows.clientHeight;
+  if (top < rows.scrollTop) rows.scrollTop = top;
+  else if (top + ROW > rows.scrollTop + view) rows.scrollTop = top + ROW - view;
+}
+let pickTimer;
+function step(by) {
+  if (!S.list.length) return;
+  const i = S.list.findIndex(t => t.id === S.picked), to = Math.min(S.list.length - 1, Math.max(0, i < 0 ? 0 : i + by));
+  S.picked = S.list[to].id;
+  reveal(to);
+  drawRows();
+  clearTimeout(pickTimer);                                              // holding the arrow key skips past tracks without loading each one
+  pickTimer = setTimeout(() => select(S.picked), 120);
+}
 
 function drawHeads() {
-  $('heads').replaceChildren(...COLS.map(([name, by]) => {
-    const cls = `c-${name}${name === 'bpm' || name === 'length' ? ' num' : ''}`;
-    if (!by) return el('span', { class: cls }, TEXT.cols[name] || '');
-    const sorted = S.sort.by === by && (S.sort.up ? 'ascending' : 'descending');
-    return el('button', { class: cls, 'aria-sort': sorted, onclick: () => {
-      S.sort = S.sort.by === by ? { by, up: !S.sort.up } : { by, up: by !== 'energy_score' };
+  $('heads').replaceChildren(...COLS.map(([name, by, num]) => el('button', {
+    class: `c-${name}${num ? ' num' : ''}`, 'aria-sort': S.sort.by === by && (S.sort.up ? 'ascending' : 'descending'),
+    onclick: () => {
+      S.sort = S.sort.by === by ? { by, up: !S.sort.up } : { by, up: !['energy', 'added', 'drops', 'lufs'].includes(by) };
       localStorage.sort = JSON.stringify(S.sort);
       drawHeads();
-      drawRows();
-    } }, TEXT.cols[name]);
-  }));
+      refresh({ top: true });
+    },
+  }, TEXT.cols[name])));
 }
 
-const inView = new IntersectionObserver(hits => {                       // artwork loads when a row comes into view
-  for (const h of hits) if (h.isIntersecting) { inView.unobserve(h.target); cover(h.target, h.target.dataset.want); }
-}, { root: $('rows'), rootMargin: '200px' });
-
-function rowOf(t) {
-  const thumb = el('div', { class: 'thumb none', 'data-want': t.id });
-  inView.observe(thumb);
-  return el('div', {
-    class: 'row', role: 'option', tabindex: 0, 'data-id': t.id,
-    onclick: () => select(t.id), ondblclick: play,
-    onkeydown: e => { if (e.key === 'Enter') select(t.id); },
-  },
-  thumb,
-  el('div', { class: 'who' }, el('b', {}, t.title), el('span', {}, t.artist || TEXT.unknown_artist)),
-  el('div', { class: 'shape c-shape' }, ...t.sections.map(s => el('i', { class: s.drop ? 'drop' : '',
-    style: { 'flex-grow': (s.end - s.start).toFixed(1), height: `${Math.round(14 + s.energy * 86)}%` } }))),
-  el('div', { class: 'num' }, bpmText(t)),
-  el('div', {}, el('span', { class: `keyed${t.key.camelot ? '' : ' none'}`, style: { '--k': hueOf(t.key.camelot) } }, keyText(t.key))),
-  el('div', { class: 'c-energy' }, t.energy),
-  el('div', { class: 'genre c-genre' }, t.genres[0] || ''),
-  el('div', { class: 'num c-length' }, mmss(t.duration)));
+function setMixes(on, track = null) {                                   // track: compare with this one instead of the loaded one
+  S.mixes = on;
+  S.mixWith = track;
+  $('mixes').ariaPressed = String(on);
+  refresh({ top: true });
+  if (!on) toPicked();
 }
-
-const rowCache = new Map();                                             // id -> {added, notation, node}: artwork doesn't flicker on redraw
-function drawRows() {
-  const list = visible(), rows = $('rows'), top = rows.scrollTop;
-  $('count').textContent = !S.tracks.length ? '' : S.filter || S.mixes ? TEXT.some_tracks(list.length, S.tracks.length) : TEXT.tracks(S.tracks.length);
-  const nothing = !S.tracks.length ? TEXT.empty_library
-    : S.mixes && S.current && !S.filter && list.length <= 1 ? (S.current.key.camelot ? TEXT.empty_mixes : TEXT.empty_mixes_key)
-      : !list.length ? TEXT.empty_filter : null;
-  const nodes = list.map(t => {
-    let c = rowCache.get(t.id);
-    if (!c || c.added !== t.added || c.notation !== S.notation) rowCache.set(t.id, c = { added: t.added, notation: S.notation, node: rowOf(t) });
-    c.node.ariaSelected = String(t.id === S.current?.id);
-    return c.node;
-  });
-  const same = !nothing && rows.children.length === nodes.length && nodes.every((n, i) => rows.children[i] === n);
-  if (!same) { rows.replaceChildren(...nodes, ...(nothing ? [note(nothing)] : [])); rows.scrollTop = top; }
+function toPicked() {                                                   // back to the selected track, in the middle of the list
+  const i = S.list.findIndex(t => t.id === S.picked);
+  if (i >= 0) rows.scrollTop = i * ROW - (rows.clientHeight - ROW) / 2;
 }
+for (const f of filters) $(f).addEventListener('input', idle(() => refresh({ top: true })));
+$('mixes').onclick = () => setMixes(!S.mixes);
+$('clear').onclick = () => { for (const f of filters) $(f).value = ''; setMixes(false); };
 
-$('filter').oninput = e => { S.filter = e.target.value.trim(); drawRows(); };
-$('mixes').onclick = () => { S.mixes = !S.mixes; $('mixes').ariaChecked = String(S.mixes); drawRows(); };
-
-const firstTrack = () => S.tracks.some(t => t.id === localStorage.track) ? localStorage.track : S.tracks[0].id;
+const firstTrack = () => S.byId.has(localStorage.track) ? localStorage.track : (S.list[0] || S.tracks[0]).id;
+function setTracks(list) {
+  S.byId.clear();
+  S.tracks = list.map(remember);
+  if (S.current && !S.byId.has(S.current.id)) blank();
+  refresh();
+}
 const loadTracks = guard(async () => {
-  S.tracks = await api('tracks');
-  if (S.current && !S.tracks.some(t => t.id === S.current.id)) blank();
-  drawRows();
+  setTracks(await api('tracks'));
   if (!S.current && S.tracks.length) await select(firstTrack());
 });
+let refreshDue;
+function putTrack(t) {                                                  // one track was analyzed: no need to load the whole library again
+  const old = S.byId.get(t.id);
+  remember(t);
+  if (old) S.tracks[S.tracks.indexOf(old)] = t; else S.tracks.push(t);
+  refreshDue ??= setTimeout(() => { refreshDue = null; refresh(); }, 400);
+  if (t.id === S.current?.id) select(t.id, { reload: true });
+  else if (!S.current) select(t.id);
+}
+
+// ---- right click ---------------------------------------------------------
+function openMenu(t, x, y) {
+  const M = TEXT.menu, job = body => guard(() => api('jobs', { track: t.id, ...body }));
+  const items = [
+    [M.play, () => select(t.id, { autoplay: true })],
+    [M.mixes, () => setMixes(true, t)],
+    t.artist && [M.artist(t.artist), () => { $('clear').click(); $('filter').value = `"${t.artist.replaceAll('"', ' ')}"`; refresh({ top: true }); }],
+    null,
+    [M.copy, guard(async () => { await navigator.clipboard.writeText([t.artist, t.title].filter(Boolean).join(' - ')); toast(M.copied); })],
+    [TEXT.d.explorer, guard(() => api(`track/${t.id}/reveal`, {}))],
+    [TEXT.details, () => openDetails(t.id)],
+    null,
+    [TEXT.d.quality, job({ kind: 'check' })],
+    [TEXT.d.redo, job({ kind: 'analyze', force: true })],
+  ];
+  const menu = $('menu');
+  menu.replaceChildren(...items.filter(i => i !== '').map(i => i
+    ? el('button', { role: 'menuitem', tabindex: '-1', onclick: () => { closeMenu(); i[1](); } }, i[0]) : el('hr')));
+  menu.hidden = false;
+  menu.style.left = `${Math.max(0, Math.min(x, innerWidth - menu.offsetWidth - 4))}px`;
+  menu.style.top = `${Math.max(0, Math.min(y, innerHeight - menu.offsetHeight - 4))}px`;
+  menu.focus({ focusVisible: false });
+}
+function closeMenu() {
+  if ($('menu').hidden) return;
+  $('menu').hidden = true;
+  rows.focus({ focusVisible: false });
+}
+addEventListener('contextmenu', e => {
+  if (e.target.matches('input:not([type=range])')) return;              // text fields keep the normal menu with Paste
+  e.preventDefault();
+  if (S.sheet || $('menu').contains(e.target)) return;
+  closeMenu();
+  let t, { clientX: x, clientY: y } = e;
+  if (e.target.closest('#deck')) t = S.current;
+  else if (rows.contains(e.target)) {
+    t = e.target.closest('.row')?.track;
+    if (!t && e.button !== 2 && (t = S.byId.get(S.picked))) {           // the menu key on the keyboard
+      const i = S.list.indexOf(t), box = rows.getBoundingClientRect();
+      if (i < 0) return;
+      reveal(i);
+      x = box.left + 40;
+      y = box.top + (i + 1) * ROW - rows.scrollTop;
+    }
+    if (t) { clearTimeout(pickTimer); S.picked = t.id; drawRows(); }    // marks it without stopping what's playing
+  }
+  if (t) openMenu(t, x, y);
+});
+addEventListener('pointerdown', e => { if (!$('menu').contains(e.target)) closeMenu(); }, true);
+for (const type of ['blur', 'resize']) addEventListener(type, closeMenu);
+rows.addEventListener('scroll', () => { $('menu').hidden = true; }, { passive: true });
+function menuKey(e) {
+  const list = [...$('menu').querySelectorAll('button')], i = list.indexOf(document.activeElement), n = list.length;
+  const to = { ArrowDown: (i + 1) % n, ArrowUp: i < 0 ? n - 1 : (i - 1 + n) % n, Home: 0, End: n - 1 }[e.key];
+  if (to !== undefined) list[to].focus();
+  else if (e.key === 'Escape' || e.key === 'Tab') closeMenu();
+  else if (e.key === 'Enter' || e.key === ' ') return;                  // presses the focused item
+  e.preventDefault();
+}
+
+// ---- keyboard ------------------------------------------------------------
+addEventListener('keydown', e => {
+  if (!$('menu').hidden) return menuKey(e);
+  const field = e.target.matches('input:not([type=range]), select');
+  if (e.key === 'Escape') {
+    if (S.sheet) return closeSheet();
+    if (e.target.id === 'filter' && e.target.value) { e.target.value = ''; refresh(); return toPicked(); }
+    return rows.focus();
+  }
+  if (S.sheet) return;
+  if ((e.ctrlKey && e.key === 'f') || (e.key === '/' && !field)) { e.preventDefault(); $('filter').focus(); $('filter').select(); return; }
+  if (e.target.id === 'filter' && ['ArrowDown', 'Enter'].includes(e.key)) { e.preventDefault(); rows.focus(); S.picked = null; return step(0); }
+  if (field || e.ctrlKey || e.metaKey || e.altKey) return;
+  const page = Math.max(1, Math.floor(rows.clientHeight / ROW) - 1);
+  const action = {
+    ' ': toggle, ArrowLeft: () => jump(-1), ArrowRight: () => jump(1), d: nextDrop, m: () => setMixes(!S.mixes),
+    ArrowDown: () => step(1), ArrowUp: () => step(-1), PageDown: () => step(page), PageUp: () => step(-page), Home: () => step(-1e9), End: () => step(1e9),
+    ',': () => seek(audio.currentTime - 5), '.': () => seek(audio.currentTime + 5),
+    Enter: () => S.picked && select(S.picked, { autoplay: true }),
+  }[e.key.length === 1 ? e.key.toLowerCase() : e.key];
+  if (!action || (e.target.closest('button') && [' ', 'Enter'].includes(e.key))) return;
+  e.preventDefault();
+  action();
+});
+// after clicking a button, the space bar should play again instead of pressing that button
+$('app').addEventListener('click', e => { if (e.detail) e.target.closest('button')?.blur(); });
 
 // ---- adding music --------------------------------------------------------
 const query = $('query');
-const fit = () => { query.style.height = '40px'; query.style.height = `${Math.min(140, Math.max(40, query.scrollHeight))}px`; };
-query.addEventListener('input', fit);
-query.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); $('find').requestSubmit(); } });
-$('find').onsubmit = e => {
+const find = guard(async text => {
+  if (!text.trim()) return query.focus();
+  if (!S.canGet) { await openSettings(); return toast(TEXT.need_login); }
+  const { jobs } = await api('jobs', { kind: 'get', query: text });
+  query.value = '';
+  toast(TEXT.queued(jobs.length));
+});
+$('find').onsubmit = e => { e.preventDefault(); find(query.value); };
+query.addEventListener('paste', e => {                                  // several links at once, one per line
+  const text = e.clipboardData.getData('text');
+  if (!text.trim().includes('\n')) return;
   e.preventDefault();
-  guard(async () => {
-    if (!query.value.trim()) return query.focus();
-    if (!S.canGet) { await openSettings(); return toast(TEXT.need_login); }
-    const { jobs } = await api('jobs', { kind: 'get', query: query.value });
-    query.value = '';
-    fit();
-    toast(TEXT.queued(jobs.length));
-  })();
-};
+  find(text);
+});
 const add = kind => guard(async () => {
   const { paths } = await api('pick', { kind });
   if (paths.length) await api('jobs', { kind: 'analyze', paths });
@@ -375,41 +450,46 @@ addEventListener('dragover', e => e.preventDefault());
 addEventListener('drop', e => {                                         // links dragged from a browser
   e.preventDefault();
   const link = e.dataTransfer.getData('text/uri-list') || e.dataTransfer.getData('text/plain');
-  if (link) { query.value = link.trim(); fit(); query.focus(); }
+  if (link) { query.value = link.trim(); query.focus(); }
 });
 
 // ---- activity ------------------------------------------------------------
-function jobCard(j) {
-  const running = j.state === 'running', here = j.stages.indexOf(j.stage), open = S.openLogs.has(j.id);
-  const state = running && j.total > 1 ? TEXT.file_of(j.index, j.total) : TEXT.states[j.state];
-  return el('div', { class: `job ${j.state}` },
-    el('div', { class: 'line' }, el('b', { title: j.title }, j.title), el('small', {}, state)),
-    running && el('div', { class: 'steps' }, ...j.stages.map((_, i) => el('i', { class: i < here ? 'past' : i === here ? 'here' : '' }))),
-    running && el('p', {}, TEXT.stages[j.stage] || TEXT.preparing),
-    j.error && el('p', {}, j.error),
-    ...(running ? [] : j.checks.map(c => el('p', {}, `${TEXT.d.check[c.name] || c.name}: ${c.detail}`))),
-    el('div', { class: 'acts' },
-      !j.finished && el('button', { onclick: guard(async e => { e.target.textContent = TEXT.stopping; await api(`jobs/${j.id}/cancel`, {}); }) }, TEXT.stop),
-      j.finished && j.tracks.length === 1 && el('button', { onclick: () => select(j.tracks[0]) }, TEXT.open),
-      j.started > 0 && el('button', { onclick: guard(() => toggleLog(j.id)) }, open ? TEXT.hide_log : TEXT.show_log)),
-    open && el('pre', { class: 'log', 'data-log': j.id }, S.logs.get(j.id).join('\n')));
+function jobLine(j) {
+  if (j.state !== 'running') return j.error || j.note || TEXT.states[j.state];
+  const part = j.total > 1 ? `${TEXT.file_of(j.index, j.total)}${j.eta ? `, ${TEXT.left(j.eta)}` : ''}: ` : '';
+  return `${part}${TEXT.stages[j.stage] || TEXT.preparing}${j.file ? `, ${j.file}` : ''}`;
 }
+const stopJob = id => guard(() => api(`jobs/${id}/cancel`, {}));
+const drawJobs = idle(() => {
+  const order = { running: 0, queued: 1 }, all = [...S.jobs.values()];
+  const now = all.find(j => j.state === 'running'), waiting = all.filter(j => j.state === 'queued').length;
+  $('job-text').textContent = now ? `${now.title}: ${jobLine(now)}${waiting ? ` (${TEXT.waiting(waiting)})` : ''}` : TEXT.idle;
+  $('meter').hidden = !(now?.total > 1);
+  if (now?.total > 1) $('meter').firstElementChild.style.width = `${(now.index - 1) / now.total * 100}%`;
+  $('job-stop').hidden = !now;
+  $('job-stop').onclick = now ? stopJob(now.id) : null;
+  if ($('jobs').hidden) return;
+  const list = all.sort((a, b) => (order[a.state] ?? 2) - (order[b.state] ?? 2) || (a.state === 'queued' ? a.id - b.id : b.id - a.id)).slice(0, 60);
+  $('jobs').replaceChildren(...list.map(j => el('div', { class: `job ${j.state}` },
+    el('div', { class: 'line' }, el('b', { title: j.title }, j.title), el('span', {}, jobLine(j)),
+      !j.finished && el('button', { class: 'btn small', onclick: stopJob(j.id) }, TEXT.stop),
+      j.finished > 0 && j.tracks.length === 1 && el('button', { class: 'btn small', onclick: () => select(j.tracks[0]) }, TEXT.open),
+      j.started > 0 && el('button', { class: 'btn small', onclick: guard(() => toggleLog(j.id)) }, S.openLogs.has(j.id) ? TEXT.hide_log : TEXT.show_log)),
+    ...j.checks.map(c => el('p', {}, `${TEXT.d.check[c.name] || c.name}: ${c.detail}`)),
+    S.openLogs.has(j.id) && el('pre', { class: 'log', 'data-log': j.id }, S.logs.get(j.id).join('\n')))));
+  if (!list.length) $('jobs').append(el('div', { class: 'job' }, TEXT.empty_jobs));
+  for (const pre of $('jobs').querySelectorAll('.log')) pre.scrollTop = pre.scrollHeight;
+});
+const showJobs = on => { $('jobs').hidden = !on; $('open-jobs').ariaExpanded = String(on); drawJobs(); };
+$('open-jobs').onclick = () => showJobs($('jobs').hidden);
 async function toggleLog(id) {
   if (!S.openLogs.delete(id)) { S.logs.set(id, (await api(`jobs/${id}/log`)).lines); S.openLogs.add(id); }
   drawJobs();
 }
-function drawJobs() {
-  const order = { running: 0, queued: 1 };
-  const list = [...S.jobs.values()].sort((a, b) => (order[a.state] ?? 2) - (order[b.state] ?? 2) || (a.state === 'queued' ? a.id - b.id : b.id - a.id));
-  $('jobs').replaceChildren(...(list.length ? list.map(jobCard) : [note(TEXT.empty_jobs)]));
-  for (const pre of $('jobs').querySelectorAll('.log')) pre.scrollTop = pre.scrollHeight;
-}
-async function finished(j) {
-  if (j.state === 'failed') toast(j.error);
-  if (!j.tracks.length) return;
-  await loadTracks();
-  if (j.tracks.includes(S.current?.id)) select(S.current.id, { reload: true });
-  else if (j.kind === 'get' && audio.paused) select(j.tracks[0]);        // never interrupt what's playing
+function finished(j) {
+  if (j.error || j.note) toast(j.error || j.note);
+  if (j.kind === 'check') showJobs(true);
+  if (j.kind === 'get' && j.tracks.length && audio.paused) select(j.tracks[0]);        // never interrupt what's playing
 }
 function listen() {
   const events = new EventSource(`/api/events?t=${encodeURIComponent(token)}`);
@@ -422,6 +502,7 @@ function listen() {
   };
   events.onmessage = e => {
     const m = JSON.parse(e.data);
+    if (m.type === 'track') putTrack(m.track);
     if (m.type === 'library') loadTracks();
     if (m.type === 'log' && S.openLogs.has(m.id)) {
       S.logs.get(m.id).push(m.line);
@@ -445,7 +526,6 @@ function openSheet(name, title, body, foot) {
   $('sheet-title').textContent = title;
   $('sheet-body').replaceChildren(...body.filter(Boolean));
   $('sheet-foot').replaceChildren(...foot);
-  $('sheet-wrap').classList.remove('closing');
   $('sheet-wrap').hidden = false;
   $('app').inert = true;
   $('sheet-body').scrollTop = 0;
@@ -455,8 +535,7 @@ function closeSheet() {
   if (!S.sheet) return;
   S.sheet = null;
   $('app').inert = false;
-  $('sheet-wrap').classList.add('closing');
-  setTimeout(() => { if (!S.sheet) $('sheet-wrap').hidden = true; }, still.matches ? 0 : 300);
+  $('sheet-wrap').hidden = true;
   opener?.focus({ focusVisible: false });
 }
 $('scrim').onclick = $('sheet-close').onclick = closeSheet;
@@ -465,8 +544,9 @@ const group = ([title, line], ...kids) => el('section', { class: 'group' }, el('
 const facts = pairs => el('dl', { class: 'list' }, ...pairs.filter(p => p[1]).map(([k, v]) => el('div', {}, el('dt', {}, k), el('dd', {}, v))));
 const status = (name, kind, line, wide) => el('div', { class: `status ${kind}${wide ? ' wide' : ''}` }, el('span', {}, name), el('small', {}, line));
 
-$('open-details').onclick = () => {
-  const t = S.current, D = TEXT.d;
+$('open-details').onclick = () => openDetails(S.current.id);
+const openDetails = guard(async id => {
+  const t = S.current?.id === id ? S.current : await api(`track/${id}`), D = TEXT.d;
   const act = body => guard(async () => { await api('jobs', { track: t.id, ...body }); closeSheet(); });
   openSheet('details', D.title, [
     group([t.title, t.artist], facts([
@@ -480,11 +560,11 @@ $('open-details').onclick = () => {
       ...t.checks.map(c => status(D.check[c.name] || c.name, { pass: 'ok', fail: 'bad', warn: 'warn' }[c.status] || '', c.detail, true))),
     group([D.file, ''], facts([[D.format, t.format], [D.path, t.path], [D.source, t.source]])),
   ], [
-    el('button', { class: 'btn soft', onclick: guard(() => api(`track/${t.id}/reveal`, {})) }, D.explorer),
-    el('button', { class: 'btn soft', onclick: act({ kind: 'check' }) }, D.quality),
-    el('button', { class: 'btn soft', onclick: act({ kind: 'analyze', force: true }) }, D.redo),
+    el('button', { class: 'btn', onclick: guard(() => api(`track/${t.id}/reveal`, {})) }, D.explorer),
+    el('button', { class: 'btn', onclick: act({ kind: 'check' }) }, D.quality),
+    el('button', { class: 'btn', onclick: act({ kind: 'analyze', force: true }) }, D.redo),
   ]);
-};
+});
 
 const openSettings = guard(async () => {
   const [conf, doctor] = await Promise.all([api('settings'), api('doctor')]);
@@ -498,29 +578,24 @@ const openSettings = guard(async () => {
     const input = el('input', { id, type: key === 'soulseek.password' ? 'password' : 'text', autocomplete: 'off', spellcheck: 'false',
       placeholder: conf.filled[key] ? T.filled : '', oninput: e => set(key, e.target.value) });
     input.value = v[key] ?? '';
-    const pick = pickKind && el('button', { class: 'btn soft', onclick: guard(async () => {
+    const pick = pickKind && el('button', { class: 'btn', onclick: guard(async () => {
       const { paths } = await api('pick', { kind: pickKind });
       if (paths[0]) { input.value = paths[0]; set(key, paths[0]); }
     }) }, T.choose);
     return el('div', { class: 'field' }, el('label', { for: id }, label), pick ? el('div', { class: 'with-btn' }, input, pick) : input);
   };
   const toggleRow = (label, sub, on, change) => {
-    const b = el('button', { class: 'switch-btn', role: 'switch', 'aria-checked': String(on), 'aria-label': label,
-      onclick: () => { on = !on; b.ariaChecked = String(on); change(on); } }, el('span', { class: 'switch' }, el('i')));
-    return el('div', { class: 'field toggle' }, el('div', { class: 'lab' }, label, sub && el('small', {}, sub)), b);
+    const id = `s${++serial}`;
+    return el('div', { class: 'field' }, el('label', { for: id }, label, sub && el('small', {}, sub)),
+      el('input', { id, type: 'checkbox', checked: !!on, onchange: e => change(e.target.checked) }));
   };
   const flag = (key, label, sub) => toggleRow(label, sub, v[key], on => set(key, on));
   const choice = (key, label, names) => {
-    const opts = Object.keys(names), seg = el('div', { class: 'segment', role: 'radiogroup', 'aria-label': label, style: { '--n': opts.length } });
-    const mark = o => {
-      seg.style.setProperty('--i', opts.indexOf(o));
-      [...seg.children].forEach((b, i) => { b.ariaChecked = String(opts[i] === o); });
-    };
-    seg.append(...opts.map(o => el('button', { role: 'radio', onclick: () => { mark(o); set(key, o); } }, names[o])));
-    mark(v[key]);
-    return el('div', { class: 'field' }, el('span', { class: 'lab' }, label), seg);
+    const id = `s${++serial}`;
+    return el('div', { class: 'field' }, el('label', { for: id }, label), el('select', { id, onchange: e => set(key, e.target.value) },
+      ...Object.entries(names).map(([o, name]) => el('option', { value: o, selected: v[key] === o }, name))));
   };
-  const button = (label, onclick, disabled = false) => el('div', { class: 'field' }, el('div', {}, el('button', { class: 'btn soft', disabled, onclick }, label)));
+  const button = (label, onclick, disabled = false) => el('div', { class: 'field' }, el('button', { class: 'btn', disabled, onclick }, label));
 
   let targets = v['export.targets'];
   const save = el('button', { class: 'btn primary', disabled: true, onclick: guard(async () => {
@@ -554,41 +629,34 @@ $('open-settings').onclick = openSettings;
 
 // ---- start ---------------------------------------------------------------
 async function start() {
-  const s = await api('state');
+  const s = await api('state'), was = $('key').value;
   S.notation = s.notation;
   S.canGet = s.can_get;
   S.rate = s.waveform_rate;
   S.jobs = new Map(s.jobs.map(j => [j.id, j]));
-  S.tracks = s.tracks;
+  $('key').replaceChildren(el('option', { value: '' }, TEXT.any), ...s.keys.map(k => el('option', { value: k.camelot }, keyText(k))));
+  $('key').value = was;
   drawJobs();
   drawHeads();
-  if (!S.tracks.length) blank();
-  drawRows();
+  if (!s.tracks.length) blank();
+  setTracks(s.tracks);
   if (S.tracks.length && !S.current) await select(firstTrack());
 }
 
 for (const n of document.querySelectorAll('[data-t]')) n.textContent = TEXT[n.dataset.t];
-query.placeholder = TEXT.find_placeholder;
+$('energy').replaceChildren(el('option', { value: '' }, TEXT.any), ...['Low', 'Medium', 'High'].map(x => el('option', { value: x }, x)));
+query.placeholder = query.ariaLabel = TEXT.find_placeholder;
 $('filter').placeholder = $('filter').ariaLabel = TEXT.filter;
-$('mixes').title = TEXT.mixes_hint;
-stage.ariaLabel = TEXT.seek;
-for (const [id, t] of [['open-settings', TEXT.settings], ['prev', TEXT.prev], ['next', TEXT.next], ['sheet-close', TEXT.close]]) $(id).title = $(id).ariaLabel = t;
-$('volume').ariaLabel = TEXT.volume;
+for (const [id, t] of [['mixes', TEXT.mixes_hint], ['prev', TEXT.prev], ['next', TEXT.next], ['volume', TEXT.volume], ['zoom', TEXT.zoom],
+  ['bpm-from', TEXT.bpm_from], ['bpm-to', TEXT.bpm_to]]) $(id).title = $(id).ariaLabel = t;
+$('overview').ariaLabel = TEXT.seek;
+rows.ariaLabel = TEXT.library;
 try {
   S.sort = JSON.parse(localStorage.sort);
-  if (!value[S.sort.by]) throw 0;
+  if (!COLS.some(c => c[1] === S.sort.by)) throw 0;
 } catch { S.sort = { by: 'added', up: false }; }
 setVolume(Math.min(1, Math.max(0, parseFloat(localStorage.volume ?? 0.8) || 0)));
 playIcon();
-$('deck').classList.add('blank');
-
-await Promise.race([document.fonts.load('600 16px Mona'), new Promise(r => setTimeout(r, 2000))]);
-for (const bar of [document.querySelector('.find'), document.querySelector('.tools'), $('transport')]) {
-  glass(bar, { bevel: 20, bend: 34, blur: 5, after: 'saturate(1.4)' });
-}
-for (const p of document.querySelectorAll('.panel')) glass(p, { bevel: 24, bend: 44, blur: 14, after: 'saturate(1.5)' });
-glass(lens, { bevel: 34, bend: 62, blur: 0.4, after: 'saturate(1.25) brightness(1.12)' });
-glass($('sheet'), { bevel: 28, bend: 54, blur: 16, after: 'saturate(1.5)' });
-requestAnimationFrame(tick);
 await guard(start)();
 listen();
+rows.focus();

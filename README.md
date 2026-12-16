@@ -25,7 +25,7 @@ Paste a link (YouTube, Spotify, SoundCloud, Bandcamp…) or `Artist - Title`, an
    - Traktor: NML with FlexiGrid markers + cues
    - Engine DJ: grid and cues written into its database
 
-Double-click `djtool.bat` for the app, or use it from the command line.
+Double-click `DJ Track Tool.exe` for the app, or use `djtool.bat` from the command line.
 
 It also works on music you already have (`analyze`), and can re-check files (`check`).
 
@@ -33,8 +33,8 @@ It also works on music you already have (`analyze`), and can re-check files (`ch
 
 The analysis tools (Essentia, All-In-One) only install cleanly on Linux, so the tool runs inside **WSL** (Ubuntu on Windows). You still use it from Windows.
 
-1. Double-click **`Setup.bat`**. If Ubuntu isn't installed yet, it installs it. Restart if asked, open "Ubuntu" from the Start menu once to create a user, then run `Setup.bat` again.
-2. Double-click **`djtool.bat`**, open Settings (top right) and fill in the following. The same settings are in `config.yaml`:
+1. Double-click **`Setup.bat`**. It installs Ubuntu if needed, all the analysis tools, and builds `DJ Track Tool.exe`. If it asks for a restart, restart and run it again.
+2. Double-click **`DJ Track Tool.exe`**, open Settings (top right) and fill in the following. The same settings are in `config.yaml`:
    - `soulseek.username` / `password`
    - `music_dir`: where finished tracks go
    - optional (free) keys: AcoustID, Last.fm, Discogs. These enable identity checks, database genres and cover art lookups.
@@ -44,14 +44,26 @@ Setup is safe to run again. Doing so updates everything.
 
 ## The app
 
-Double-click **`djtool.bat`**. Paste one or more links (or drop one in), or add files and folders you already have.
+Double-click **`DJ Track Tool.exe`** (keep it in this folder; make a shortcut for the desktop or taskbar). Paste one or more links (or drop one in), or add files and folders you already have.
 
-- The waveform runs across the window. Drag the **glass lens** to move through the track; it magnifies the beats and bar numbers under the playhead.
-- The whole window takes the color of the track's **key**, and the waveform changes color where the key changes.
-- Click a section to jump there. **Mixes with this** shows only tracks with a matching key and a tempo within 6%.
-- Keys: `Space` play, `←` `→` sections, `D` next drop, `↑` `↓` tracks, `/` search.
+- The list is built for big libraries: search, sorting and scrolling stay instant with 5,000 songs. Filter by text, BPM range, key or energy; click a column to sort. Put words in "quotes" to find them exactly.
+- The top strip shows the beats and bar numbers around the playhead: drag it to scrub, use the mouse wheel to zoom. Click the overview or a section below it to jump there.
+- **Right-click** a song for: play, what mixes with it, everything by that artist, copy its name, Show in Explorer, details, check quality, analyze again.
+- **Mixes with this** shows only tracks with a matching key and a tempo within 6%.
 
-The app runs only on your PC (`localhost:8765`) and stops by itself when you close the window. The glass effect needs Edge or Chrome; other browsers show plain frosted glass. All its words are in `djtool/ui/static/text.js`.
+| Key | Does |
+|---|---|
+| `Space` / `Enter` | play or pause / play the selected track |
+| `↑` `↓` `PgUp` `PgDn` `Home` `End` | move through the list |
+| `←` `→` | previous / next section |
+| `D` | next drop |
+| `,` `.` | 5 seconds back / forward |
+| `M` | Mixes with this |
+| `Ctrl+F` or `/` | search, `Esc` to leave |
+
+**Adding a whole library:** *Add folder* takes thousands of files. Songs that were analyzed before are skipped, tags are written song by song, and an unfinished job continues the next time you open the app. Closing the window doesn't stop a running job.
+
+The app runs only on your PC (`127.0.0.1:8765`) and stops by itself about a minute after you close the window. All its words are in `djtool/ui/static/text.js`.
 
 ## Command line
 
@@ -121,7 +133,6 @@ It's **accepted with a warning** if nothing could confirm the identity, for exam
 | Database tags | [MusicBrainz](https://musicbrainz.org), [Last.fm](https://www.last.fm/api), [Discogs](https://www.discogs.com/developers) |
 | Cover art | link artwork, [Cover Art Archive](https://coverartarchive.org), iTunes Search, Deezer |
 | Tags | [mutagen](https://github.com/quodlibet/mutagen) |
-| App font | [Mona Sans](https://github.com/github/mona-sans) (SIL Open Font License) |
 | Rekordbox XML | [pyrekordbox](https://github.com/dylanljones/pyrekordbox) |
 
 The project's own code covers what no library does:
@@ -139,5 +150,5 @@ The Engine blobs follow [libdjinterop](https://github.com/xsco/libdjinterop) and
 
 - Essentia's models are CC BY-NC-SA (non-commercial use).
 - Only download music you have the right to.
-- Running on CPU: All-In-One takes about 1–2 minutes per track and everything else takes seconds.
+- Speed: about 12 to 15 seconds a song with an NVIDIA graphics card (measured on an RTX 4070 Ti), so 4,000 songs take roughly 15 hours. Without one, finding sections takes about 3 minutes a song; *Settings → Sections → 16-bar blocks* skips that step. Setup picks the right version by itself.
 - Tests (inside WSL, from the project folder): `~/.djtool/venv/bin/pytest tests`

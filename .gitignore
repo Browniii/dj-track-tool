@@ -5,3 +5,6 @@ __pycache__/
 .pytest_cache/
 *.log
 .claude/
+
+# built by setup (launcher/build.ps1)
+DJ Track Tool.exe

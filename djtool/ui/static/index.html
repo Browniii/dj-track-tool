@@ -7,89 +7,74 @@
 <meta name="color-scheme" content="dark">
 <title>DJ Track Tool</title>
 <link rel="icon" href="icon.svg" type="image/svg+xml">
-<link rel="preload" href="fonts/MonaSans-latin.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="app.css">
 </head>
 <body>
 <svg class="sprite" aria-hidden="true">
-  <defs id="glass-defs"></defs>
-  <symbol id="i-play" viewBox="0 0 24 24"><path d="M8 5.2v13.6a1 1 0 0 0 1.5.86l11-6.8a1 1 0 0 0 0-1.72l-11-6.8A1 1 0 0 0 8 5.2Z" fill="currentColor"/></symbol>
-  <symbol id="i-pause" viewBox="0 0 24 24"><rect x="6" y="5" width="4.4" height="14" rx="1.4" fill="currentColor"/><rect x="13.6" y="5" width="4.4" height="14" rx="1.4" fill="currentColor"/></symbol>
-  <symbol id="i-prev" viewBox="0 0 24 24"><path d="M18 6.4v11.2L9.4 12 18 6.4Z" fill="currentColor"/><rect x="5.6" y="6" width="2.2" height="12" rx="1.1" fill="currentColor"/></symbol>
-  <symbol id="i-next" viewBox="0 0 24 24"><path d="M6 6.4v11.2l8.6-5.6L6 6.4Z" fill="currentColor"/><rect x="16.2" y="6" width="2.2" height="12" rx="1.1" fill="currentColor"/></symbol>
-  <symbol id="i-sliders" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 8h8M18 8h2M4 16h2M12 16h8"/><circle cx="15" cy="8" r="2.6"/><circle cx="9" cy="16" r="2.6"/></symbol>
-  <symbol id="i-close" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="m6.5 6.5 11 11M17.5 6.5l-11 11"/></symbol>
-  <symbol id="i-volume" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 9.5v5h3l4.5 3.6V5.9L7.5 9.5h-3Z" fill="currentColor"/><path d="M15.5 9.2a4 4 0 0 1 0 5.6M18 6.8a7.4 7.4 0 0 1 0 10.4"/></symbol>
-  <symbol id="i-search" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><circle cx="10.8" cy="10.8" r="5.6"/><path d="m15.2 15.2 4.3 4.3"/></symbol>
+  <symbol id="i-play" viewBox="0 0 16 16"><path d="M4 2.5v11l9-5.5z"/></symbol>
+  <symbol id="i-pause" viewBox="0 0 16 16"><path d="M3.5 2.5h3v11h-3zM9.5 2.5h3v11h-3z"/></symbol>
+  <symbol id="i-prev" viewBox="0 0 16 16"><path d="M3 3h2v10H3zM13 3v10L6 8z"/></symbol>
+  <symbol id="i-next" viewBox="0 0 16 16"><path d="M11 3h2v10h-2zM3 3v10l7-5z"/></symbol>
 </svg>
 
-<canvas id="field" aria-hidden="true"></canvas>
-
 <main id="app">
-  <header class="top">
-    <form id="find" class="glass capsule find">
-      <label class="sr" for="query" data-t="find_label"></label>
-      <textarea id="query" rows="1" spellcheck="false" autocomplete="off"></textarea>
+  <section class="deck" id="deck">
+    <div class="player">
+      <button class="btn icon" id="prev"><svg><use href="#i-prev"/></svg></button>
+      <button class="btn icon play" id="play"><svg><use href="#i-play"/></svg></button>
+      <button class="btn icon" id="next"><svg><use href="#i-next"/></svg></button>
+      <button class="btn" id="drop"></button>
+      <div class="names"><h1 id="title"></h1><p id="byline"></p></div>
+      <dl class="facts" id="facts"></dl>
+      <span class="clock" id="clock"></span>
+      <input type="range" id="volume" min="0" max="1" step="0.01">
+      <button class="btn" id="open-details" data-t="details"></button>
+    </div>
+    <canvas id="zoom"></canvas>
+    <div class="overview" id="overview" tabindex="0" role="slider" aria-valuemin="0">
+      <canvas id="wave"></canvas>
+      <div class="playhead" id="playhead"></div>
+    </div>
+    <div class="sections" id="sections"></div>
+  </section>
+
+  <div class="toolbar">
+    <input id="filter" type="search" spellcheck="false" autocomplete="off">
+    <label><span data-t="bpm"></span><input id="bpm-from" type="number" min="0" max="300"><i>-</i><input id="bpm-to" type="number" min="0" max="300"></label>
+    <label><span data-t="key"></span><select id="key"></select></label>
+    <label><span data-t="energy"></span><select id="energy"></select></label>
+    <button class="btn toggle" id="mixes" aria-pressed="false" data-t="mixes"></button>
+    <button class="btn" id="clear" data-t="clear" hidden></button>
+    <span class="count" id="count"></span>
+    <form id="find">
+      <input id="query" spellcheck="false" autocomplete="off">
       <button class="btn primary" type="submit" data-t="find"></button>
     </form>
-    <div class="glass capsule tools">
-      <button class="btn" id="add-files" data-t="add_files"></button>
-      <button class="btn" id="add-folder" data-t="add_folder"></button>
-      <button class="btn icon" id="open-settings"><svg><use href="#i-sliders"/></svg></button>
-    </div>
-  </header>
+    <button class="btn" id="add-files" data-t="add_files"></button>
+    <button class="btn" id="add-folder" data-t="add_folder"></button>
+    <button class="btn" id="open-settings" data-t="settings"></button>
+  </div>
 
-  <section class="deck" id="deck" aria-live="off">
-    <div class="now" id="now">
-      <div class="cover" id="cover"></div>
-      <div class="names">
-        <h1 id="title"></h1>
-        <p id="byline"></p>
-      </div>
-      <dl class="facts" id="facts"></dl>
-    </div>
+  <div class="table" id="table">
+    <div class="row head" id="heads"></div>
+    <div class="rows" id="rows" role="listbox" tabindex="0"><div id="spacer"></div></div>
+  </div>
 
-    <div class="stage" id="stage" tabindex="0" role="slider" aria-valuemin="0">
-      <canvas id="wave-dim"></canvas>
-      <canvas id="wave-lit"></canvas>
-      <div class="glass lens" id="lens"><div class="lens-face"><canvas id="lens-view"></canvas></div></div>
-      <div class="sections" id="sections"></div>
-    </div>
-
-    <div class="transport-row">
-      <div class="glass capsule transport" id="transport">
-        <button class="btn icon" id="prev"><svg><use href="#i-prev"/></svg></button>
-        <button class="btn icon play" id="play"><svg><use href="#i-play"/></svg></button>
-        <button class="btn icon" id="next"><svg><use href="#i-next"/></svg></button>
-        <span class="clock" id="clock"></span>
-        <button class="btn" id="drop"></button>
-        <label class="volume"><svg><use href="#i-volume"/></svg><input type="range" id="volume" min="0" max="1" step="0.01"></label>
-        <button class="btn" id="open-details" data-t="details"></button>
-      </div>
-    </div>
-  </section>
-
-  <section class="shelf">
-    <div class="glass panel library">
-      <div class="bar">
-        <h2 data-t="library"></h2><span class="count" id="count"></span>
-        <label class="filter"><svg><use href="#i-search"/></svg><input id="filter" type="search" spellcheck="false" autocomplete="off"></label>
-        <button class="switch-btn" id="mixes" role="switch" aria-checked="false"><span class="switch"><i></i></span><span data-t="mixes"></span></button>
-      </div>
-      <div class="row head" id="heads"></div>
-      <div class="rows" id="rows" role="listbox"></div>
-    </div>
-    <aside class="glass panel activity">
-      <div class="bar"><h2 data-t="activity"></h2></div>
-      <div class="jobs" id="jobs"></div>
-    </aside>
-  </section>
+  <div class="jobs" id="jobs" hidden></div>
+  <footer class="status-bar">
+    <span id="job-text"></span>
+    <div class="meter" id="meter" hidden><i></i></div>
+    <button class="btn small" id="job-stop" data-t="stop" hidden></button>
+    <button class="btn small" id="open-jobs" aria-expanded="false" data-t="activity"></button>
+    <span class="keys" data-t="shortcuts"></span>
+  </footer>
 </main>
 
+<div class="menu" id="menu" role="menu" tabindex="-1" hidden></div>
 <div class="sheet-wrap" id="sheet-wrap" hidden>
   <div class="scrim" id="scrim"></div>
-  <section class="glass sheet" id="sheet" role="dialog" aria-modal="true" aria-labelledby="sheet-title">
-    <header><h2 id="sheet-title"></h2><button class="btn icon" id="sheet-close"><svg><use href="#i-close"/></svg></button></header>
+  <section class="sheet" id="sheet" role="dialog" aria-modal="true" aria-labelledby="sheet-title">
+    <header><h2 id="sheet-title"></h2><button class="btn" id="sheet-close" data-t="close"></button></header>
     <div class="sheet-body" id="sheet-body"></div>
     <footer id="sheet-foot"></footer>
   </section>

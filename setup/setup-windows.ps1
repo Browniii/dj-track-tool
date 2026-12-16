@@ -28,6 +28,12 @@ if (-not (Get-Command wsl.exe -ErrorAction SilentlyContinue)) {
 }
 
 $distro = Get-UbuntuDistro
+if (-not $distro -and (Test-WslFeatures)) {
+    # WSL itself is already on (for example after the restart): no admin rights needed
+    Write-Host "Installing Ubuntu" -ForegroundColor Cyan
+    wsl.exe --install -d Ubuntu --no-launch
+    $distro = Get-UbuntuDistro
+}
 if (-not $distro) {
     Write-Host "Installing Ubuntu for WSL. Click Yes when Windows asks for admin rights." -ForegroundColor Cyan
     # "Ubuntu" is the one name every WSL version knows. --no-launch: no username/password needed.
@@ -63,6 +69,16 @@ if ($LASTEXITCODE -ne 0 -or -not $wslProject) {
     exit 3010
 }
 wsl.exe -d $distro -u root -- bash "$wslProject/setup/setup.sh" --system
-wsl.exe --terminate $distro | Out-Null      # picks up the default user --system may have made
+if ("$(wsl.exe -d $distro -- id -u)".Trim() -eq "0") {
+    wsl.exe --terminate $distro | Out-Null  # picks up the default user --system just made
+}
 wsl.exe -d $distro -- bash "$wslProject/setup/setup.sh" --user
-exit $LASTEXITCODE
+$code = $LASTEXITCODE
+
+$exe = Join-Path $Project "DJ Track Tool.exe"
+if (-not (Test-Path $exe)) {
+    Write-Host "Building DJ Track Tool.exe" -ForegroundColor Cyan
+    powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $Project "launcher\build.ps1")
+    if ($LASTEXITCODE -ne 0) { Write-Host "The .exe didn't build. djtool.bat opens the app too." -ForegroundColor Yellow }
+}
+exit $code

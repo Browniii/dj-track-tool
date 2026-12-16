@@ -26,7 +26,7 @@ def test_analyze_offline(tmp_path, monkeypatch):
     beats = np.arange(1.0, 120, 0.5)
     monkeypatch.setattr(analysis.B, "has_beat_this", lambda: True)
     monkeypatch.setattr(analysis.B, "beats_beat_this", lambda wav, cfg: (beats.tolist(), beats[::4].tolist()))
-    monkeypatch.setattr(analysis.B, "run_allin1", lambda *a, **k: None)
+    monkeypatch.setattr(analysis.B.sections, "find", lambda *a, **k: {})
     monkeypatch.setattr(analysis.B, "has_essentia", lambda: False)
     monkeypatch.setattr(analysis.dbtags, "collect", lambda *a, **k: {})
 

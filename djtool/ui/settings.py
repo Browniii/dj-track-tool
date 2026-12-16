@@ -12,7 +12,7 @@ SECRET = {"soulseek.password", "databases.acoustid_key", "databases.lastfm_key",
 CHOICES = {
     "tags.key_notation": ["camelot", "openkey", "musical"],
     "analysis.sections": ["allin1", "phrases"],
-    "analysis.device": ["cpu", "cuda"],
+    "analysis.device": ["auto", "cpu"],
 }
 # every setting the page may change, with its type
 FIELDS: dict[str, type] = {

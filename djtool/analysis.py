@@ -4,6 +4,7 @@ from __future__ import annotations
 import shutil
 import tempfile
 from collections import Counter
+from concurrent.futures import Future, ThreadPoolExecutor, TimeoutError as NotYet
 from pathlib import Path
 
 import numpy as np
@@ -14,7 +15,7 @@ from . import keys as K
 from .models import Analysis, KeyRegion, Section
 from .probe import probe, to_wav
 from .tempo import build_grid
-from .util import file_id, log, progress, read_json, write_json
+from .util import Cancelled, check_cancelled, file_id, log, progress, read_json, write_json
 
 LABELS = {"intro": "Intro", "outro": "Outro", "break": "Break", "bridge": "Bridge",
           "inst": "Inst", "solo": "Solo", "verse": "Verse", "chorus": "Chorus"}
@@ -136,6 +137,17 @@ def smooth_keys(sections: list[Section], global_key: str, global_strength: float
 
 # ------------------------------------------------------------------- main ---
 
+def _result(f: Future):
+    """Wait for a step that runs in the background, but notice when the job is stopped."""
+    while True:
+        check_cancelled()
+        try:
+            return f.result(timeout=0.3)
+        except NotYet:
+            if f.done():                                 # the step itself timed out
+                raise
+
+
 def analyze(path: Path, cfg, identity: dict | None = None, artist: str = "", title: str = "",
             force: bool = False) -> Analysis:
     path = Path(path)
@@ -150,25 +162,30 @@ def analyze(path: Path, cfg, identity: dict | None = None, artist: str = "", tit
                    artist=artist or info.tags.get("artist", ""), title=title or info.tags.get("title", ""),
                    identity=dict(identity or {}))
     work = Path(tempfile.mkdtemp(prefix="djtool-"))
+    # the slow steps run side by side; Essentia stays on one thread
+    side = ThreadPoolExecutor(2)
     try:
         wav = to_wav(path, work / "track.wav", sr=44100, cfg=cfg)
 
-        # beats + sections
-        allin = None
-        if a["sections"] == "allin1" or a["beats"] == "allin1" or not B.has_beat_this():
-            log.info("  sections: All-In-One")
-            progress("sections")
-            allin = B.run_allin1(path, cfg, wav)
-        if a["beats"] == "beat_this" and B.has_beat_this():
-            log.info("  beats: Beat This!")
-            progress("beats")
-            beats, downbeats = B.beats_beat_this(wav, cfg)
-            res.backends["beats"] = "beat_this"
-        elif allin:
-            beats, downbeats = allin.get("beats", []), allin.get("downbeats", [])
-            res.backends["beats"] = "allin1"
-        else:
-            raise RuntimeError("No beat tracker available (install Beat This! or All-In-One).")
+        loud = side.submit(loudness.measure, path, cfg)
+        essentia = B.has_essentia()
+        want = a["sections"] == "allin1"
+        helper = side.submit(B.sections.find, wav, cfg, want, a["beats"])
+        tags_ml = side.submit(B.ml_tags, wav, cfg) if essentia else None
+        log.info("  beats%s", " and sections" if want else "")
+        progress("sections" if want else "beats")
+        allin = _result(helper)
+        if not allin.get("beats"):
+            if B.has_beat_this():
+                progress("beats")
+                beats, downbeats = B.beats_beat_this(wav, cfg)
+                allin.update(beats=beats, downbeats=downbeats, beats_by="beat_this")
+            else:
+                allin = B.sections.find(wav, cfg, want, "allin1")
+        if not allin.get("beats"):
+            raise RuntimeError("No beats found (is Beat This! or All-In-One installed?)")
+        beats, downbeats = allin["beats"], allin["downbeats"]
+        res.backends["beats"] = allin["beats_by"]
 
         markers, summ = build_grid(beats, downbeats, a["bpm_range"], a["tempo_tolerance"], a["round_bpm"])
         res.grid, res.beats, res.downbeats = markers, [round(b, 4) for b in summ.get("beats", beats)], \
@@ -178,7 +195,7 @@ def analyze(path: Path, cfg, identity: dict | None = None, artist: str = "", tit
         log.info("  tempo: %.2f BPM%s", res.bpm,
                  f" (varies {res.bpm_min:.1f}-{res.bpm_max:.1f}, {len(markers)} markers)" if res.variable_tempo else "")
 
-        if allin and allin.get("segments"):
+        if allin.get("segments"):
             res.sections = sections_from_allin1(allin["segments"], res.downbeats, info.duration)
             res.backends["sections"] = "allin1"
         else:
@@ -201,7 +218,14 @@ def analyze(path: Path, cfg, identity: dict | None = None, artist: str = "", tit
             log.warning("  section energy failed: %s", ex)
 
         # keys
-        if B.has_essentia():
+        if essentia:
+            progress("genre")
+            try:
+                res.styles_ml, res.moods_ml = _result(tags_ml)
+                if res.styles_ml:
+                    res.backends["genre"] = "essentia:discogs-effnet"
+            except Exception as e:  # noqa: BLE001
+                log.warning("  genre/mood models failed: %s", e)
             progress("key")
             audio = B.load_mono(wav, 44100)
             res.key, res.key_strength = B.key_of(audio, a["key_profile"])
@@ -215,27 +239,20 @@ def analyze(path: Path, cfg, identity: dict | None = None, artist: str = "", tit
             ks = " -> ".join(f"{K.to_camelot(r.key)}" for r in res.key_regions)
             log.info("  key: %s (%s)%s", res.key, K.to_camelot(res.key),
                      f"  changes: {ks}" if len(res.key_regions) > 1 else "")
-
-            # genre / mood models
-            progress("genre")
-            try:
-                res.styles_ml, res.moods_ml = B.ml_tags(wav, cfg)
-                if res.styles_ml:
-                    res.backends["genre"] = "essentia:discogs-effnet"
-            except Exception as e:  # noqa: BLE001
-                log.warning("  genre/mood models failed: %s", e)
         else:
             log.warning("  Essentia not installed: no key/genre/mood (run setup in WSL)")
+        progress("loudness")
+        try:
+            res.loudness = _result(loud)
+            log.info("  loudness: %.1f LUFS, peak %.1f dBTP", res.loudness["lufs"], res.loudness["true_peak_db"])
+        except Exception as ex:  # noqa: BLE001
+            log.warning("  loudness failed: %s", ex)
+    except Cancelled:
+        B.sections.close()                               # don't wait minutes for a step nobody needs anymore
+        raise
     finally:
+        side.shutdown(cancel_futures=True)
         shutil.rmtree(work, ignore_errors=True)
-
-    # volume
-    progress("loudness")
-    try:
-        res.loudness = loudness.measure(path, cfg)
-        log.info("  loudness: %.1f LUFS, peak %.1f dBTP", res.loudness["lufs"], res.loudness["true_peak_db"])
-    except Exception as ex:  # noqa: BLE001
-        log.warning("  loudness failed: %s", ex)
 
     res.energy_level, res.energy_score = energy.track_level(res.moods_ml, res.bpm, res.loudness.get("lufs"),
                                                             cfg["energy"])
@@ -271,7 +288,7 @@ def analyze(path: Path, cfg, identity: dict | None = None, artist: str = "", tit
 
     res.genres, res.moods = merge_tags(res, cfg)
     log.info("  genre: %s | mood: %s", ", ".join(res.genres) or "-", ", ".join(res.moods) or "-")
-    write_json(store_path(cfg, path), res.to_dict())
+    write_json(store_path(cfg, path), res.to_dict(), indent=None)
     for line in timeline(res, cfg["tags"]["key_notation"]):
         log.info(line)
     return res

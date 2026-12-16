@@ -4,7 +4,7 @@ from __future__ import annotations
 import importlib.util
 
 from . import backends as B
-from .util import which
+from .util import run, which
 
 PROGRAMS = (("ffmpeg", "ffmpeg"), ("ffprobe", "ffprobe"), ("fpcalc", "fpcalc"), ("fakeflac-go", "fakeflac"),
             ("yt-dlp", "yt_dlp"), ("spotdl", "spotdl"), ("allin1", "allin1"))
@@ -32,7 +32,9 @@ def checkup(cfg, quick: bool = False) -> list[dict]:
         p = which(exe, cfg["tools"].get(key))
         programs.append(_row(exe, p, p or ""))
     p = which("sockseek", cfg["soulseek"].get("sockseek_path") or None)
-    programs.append(_row("sockseek", p, p or ""))
+    # start it for real: it can be installed and still crash when a system library is missing
+    works = bool(p) and run([p, "--version"], timeout=30, check=False).returncode == 0
+    programs.append(_row("sockseek", works, p if works else "installed but won't start, run Setup again" if p else ""))
 
     libraries = [_library(m, quick) for m in LIBRARIES]
     have = (B.models_dir(cfg) / f"{B.EFFNET}.pb").exists()

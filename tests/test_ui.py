@@ -16,7 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from djtool import config as C, util, waveform  # noqa: E402
 from djtool.models import Analysis, GridMarker, Section  # noqa: E402
-from djtool.ui import settings  # noqa: E402
+from djtool.ui import library, settings  # noqa: E402
 from djtool.ui.jobs import Runner  # noqa: E402
 from djtool.ui.server import App, make_server  # noqa: E402
 
@@ -157,3 +157,52 @@ def test_bad_requests(site):
     assert site.post(url, data="[1]").status_code == 400
     assert site.post(url, json={"kind": "check", "track": "x" * 16}).status_code == 404
     assert os.path.exists(site.song)
+
+
+def test_library_index_follows_the_files(site):
+    rows = lambda: {t["title"] for t in site.get(site.base + "/api/tracks").json()}
+    cfg = site.app.cfg
+    assert rows() == {"B"}
+    folder = cfg.library / "analysis"
+    for i in range(30):                                                  # enough to write the index file
+        a = Analysis(path=str(site.song), duration=4, title=f"T{i}", bpm=120, grid=[GridMarker(0, 120, 0)])
+        util.write_json(folder / f"{i:016x}.json", a.to_dict())
+    assert len(rows()) == 31 and (cfg.library / "index.json").exists()
+    (folder / f"{3:016x}.json").unlink()
+    assert "T3" not in rows() and len(library.analyzed(cfg)) == 30
+    a.path = str(site.song) + ".gone"
+    util.write_json(folder / f"{5:016x}.json", a.to_dict())
+    rows()
+    assert library.check_files(cfg) and len(rows()) == 29 and not library.check_files(cfg)
+
+
+def test_long_jobs_skip_finished_tracks_and_survive_a_restart(conf, tmp_path, monkeypatch):
+    from djtool import analysis
+    songs = [tmp_path / "music" / f"{i}.mp3" for i in range(5)]
+    songs[0].parent.mkdir()
+    for s in songs:
+        s.write_bytes(b"x")
+    done, hold = [], threading.Event()
+
+    def fake(path, cfg, force=False, **kw):
+        if threading.current_thread() is first.thread and len(done) >= 2:
+            hold.wait(30)                                                # the app was "closed" here
+            raise RuntimeError
+        done.append(path.name)
+        a = Analysis(path=str(path), duration=1, title=path.stem, bpm=120, grid=[GridMarker(0, 120, 0)])
+        util.write_json(analysis.store_path(cfg, path), a.to_dict())
+        return a
+
+    monkeypatch.setattr(analysis, "analyze", fake)
+    monkeypatch.setattr("djtool.cli.export_file", lambda *a: None)
+    monkeypatch.setattr("djtool.cli.export_libraries", lambda *a: None)
+    first = Runner(conf)
+    first.add("analyze", "music", {"paths": [str(songs[0].parent)], "force": False})
+    assert wait(lambda: len(done) == 2 and first.jobs[1].index == 3)
+    second = Runner(conf)                                                # as if the app was closed and opened again
+    job = second.jobs[1]
+    assert wait(lambda: job.finished) and job.state == "done"
+    assert job.total == 3 and "2 of 5" in job.note and len(done) == 5
+    assert util.read_json(C.load(conf).library / "queue.json") == []
+    hold.set()
+    assert wait(lambda: first.jobs[1].finished)
