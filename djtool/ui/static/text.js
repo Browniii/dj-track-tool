@@ -28,11 +28,14 @@ export const TEXT = {
   empty_jobs: 'Nothing has run yet.', idle: 'Nothing running', waiting: n => `${n} waiting`,
   left: s => s > 5400 ? `about ${Math.round(s / 3600)} h left` : s > 90 ? `about ${Math.round(s / 60)} min left` : 'almost done',
   play: 'Play', pause: 'Pause', prev: 'Previous section', next: 'Next section', volume: 'Volume', close: 'Close', seek: 'Position in track',
+  update: n => n === 1 ? 'Update 1 song' : `Update ${n.toLocaleString()} songs`,
+  update_hint: 'Analyzed by an older version of the app. Analyzing again gives a better tempo and sections.',
+  bpm_of: s => `${s} BPM`,
   next_drop: 'Next drop', no_drops: 'No drops',
   stages: {
     link: 'Reading the link', search: 'Searching Soulseek', download: 'Downloading', verify: 'Checking the file',
     sections: 'Finding sections', beats: 'Finding the beat', key: 'Finding the key', genre: 'Genre and mood',
-    loudness: 'Measuring volume', metadata: 'Cleaning up tags', export: 'Writing for your DJ software', models: 'Downloading models',
+    loudness: 'Measuring volume', metadata: 'Cleaning up tags', export: 'Writing for your DJ software', cover: 'Looking for the cover', models: 'Downloading models',
   },
   preparing: 'Opening the file',
   states: { queued: 'Waiting', running: 'Working', done: 'Done', failed: 'Failed', cancelled: 'Stopped' },
@@ -52,7 +55,7 @@ export const TEXT = {
 
   // details sheet
   d: {
-    title: 'Details', explorer: 'Show in Explorer', quality: 'Check quality', redo: 'Analyze again', restore: 'Put original tags back',
+    title: 'Details', explorer: 'Show in Explorer', quality: 'Check quality', redo: 'Analyze again', restore: 'Put original tags back', cover: 'Find cover', sections: 'Sections',
     checks: 'Checks when it was downloaded', file: 'File', path: 'Location', format: 'Format', real: 'Real lossless', real_ok: 'No sign of a fake', real_fake: 'Probably fake: high frequencies are missing', real_unknown: 'Not checked', source: 'Found from',
     genres: 'Genre', moods: 'Mood', key: 'Key', tempo: 'Tempo', tempo_fit: 'Tempo check',
     one_tempo: (fit, sure) => `One tempo, fits ${fit}% of the beats${sure ? '' : '. Not sure, check it by ear'}`,

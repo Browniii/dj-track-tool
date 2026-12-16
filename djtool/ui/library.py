@@ -10,7 +10,7 @@ from pathlib import Path
 
 from .. import keys as K
 from ..models import Analysis
-from ..tempo import effective_bpm
+from ..tempo import effective_bpm, section_bpm
 from ..util import read_json, to_windows_path, write_json
 
 _ID = re.compile(r"^[0-9a-f]{16}$")
@@ -108,7 +108,17 @@ def tracks(cfg) -> list[dict]:
     lib = _library(cfg)
     lib.refresh()
     with lib.lock:
-        return sorted((i["row"] for tid, i in lib.items.items() if tid not in lib.missing), key=lambda t: -t["added"])
+        rows = [i["row"] if i["version"] >= Analysis.version else {**i["row"], "old": True}
+                for tid, i in lib.items.items() if tid not in lib.missing]
+    return sorted(rows, key=lambda t: -t["added"])
+
+
+def outdated(cfg) -> list[str]:
+    """Files analyzed by an older version, which may have a worse tempo or sections."""
+    lib = _library(cfg)
+    lib.refresh()
+    with lib.lock:
+        return [i["path"] for tid, i in lib.items.items() if i["version"] < Analysis.version and tid not in lib.missing]
 
 
 def add(cfg, a: Analysis) -> dict:
@@ -151,7 +161,7 @@ def check_files(cfg) -> bool:
 def detail(tid: str, a: Analysis) -> dict:
     d = _summary(tid, a, 0)
     d["sections"] = [{"start": s.start, "end": s.end, "label": s.label, "key": _key(s.key or a.key),
-                      "energy": s.energy, "drop": s.is_drop} for s in a.sections]
+                      "energy": s.energy, "drop": s.is_drop, "bpm": section_bpm(a.grid, s.start, s.end)} for s in a.sections]
     d["key_regions"] = [{"start": r.start, "end": r.end, "key": _key(r.key)} for r in a.key_regions]
     # the same grid every DJ program gets: straight lines between markers
     d["grid"] = [{"time": m.time, "bpm": effective_bpm(a.grid, i), "bar_beat": m.bar_beat, "meter": m.meter}

@@ -51,6 +51,9 @@ Double-click **`DJ Track Tool.exe`** (keep it in this folder; make a shortcut fo
 - **Quality** column: `Fake FLAC?` in red means high frequencies are missing, so the file was probably an MP3 before. Click the column to put those on top, or search for `fake`. It's a hint, not proof: it misses some fakes (AAC, Opus, V0 MP3) and can be wrong about old or very dull recordings.
 - **BPM** with a `?` means the tool isn't sure. *Details* shows how many beats one steady tempo explains.
 - **Your own work is safe:** before a file is changed for the first time, its tags, comment and Serato cues are saved. Cue points you set yourself are never replaced, and your comment stays behind the tool's. *Right-click → Put original tags back* undoes everything (covers the tool added stay).
+- **Each section** shows its BPM and key under the waveform and in *Details*.
+- **After an update**, *Update songs* appears above the list when songs were analyzed by an older version.
+- **No cover?** *Right-click → Find cover* searches again for that song.
 - **Right-click** a song for: play, what mixes with it, everything by that artist, copy its name, Show in Explorer, details, check quality, analyze again.
 - **Mixes with this** shows only tracks with a matching key and a tempo within 6%.
 

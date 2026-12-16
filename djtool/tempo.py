@@ -517,6 +517,23 @@ def effective_bpm(markers: list[GridMarker], k: int) -> float:
     return 60.0 * n / dt if dt > 0 else markers[k].bpm
 
 
+def section_bpm(markers: list[GridMarker], start: float, end: float) -> tuple[float, float]:
+    """Lowest and highest tempo between two times. A tempo that only touches the edge doesn't count."""
+    if not markers:
+        return 0.0, 0.0
+    found, longest = [], (0.0, effective_bpm(markers, 0))
+    for k in range(len(markers)):
+        a = markers[k].time if k else 0.0
+        b = markers[k + 1].time if k + 1 < len(markers) else max(end, a)
+        both = min(b, end) - max(a, start)
+        bpm = effective_bpm(markers, k)
+        longest = max(longest, (both, bpm))
+        if both > min(1.0, (end - start) / 2):
+            found.append(bpm)
+    found = found or [longest[1]]
+    return round(min(found), 2), round(max(found), 2)
+
+
 def bar_lines(markers: list[GridMarker], duration: float) -> np.ndarray:
     """Start of every bar of the finished grid, from the beginning to the end of the track."""
     out: list[float] = []

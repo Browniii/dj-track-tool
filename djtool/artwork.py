@@ -9,6 +9,7 @@ Images are cached in <library>/art and embedded by the tags exporter.
 """
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import requests
@@ -18,6 +19,7 @@ from .models import Analysis
 from .util import file_id, log
 
 TIMEOUT = 20
+PLAIN_MIX = re.compile(r"\s*[(\[](extended|original|radio|club|full)( (mix|edit|version))?[)\]]", re.I)
 
 
 def _get(url: str, ua: str, **params) -> requests.Response | None:
@@ -41,20 +43,23 @@ def candidates(a: Analysis, ua: str) -> list[tuple[str, str]]:
         out.append(("link", a.identity["cover_url"]))
     for rid in a.db_tags.get("musicbrainz", {}).get("releases", [])[:3]:
         out.append(("coverartarchive", f"https://coverartarchive.org/release/{rid}/front-1200"))
-    if a.title:
-        r = _get("https://itunes.apple.com/search", ua, term=f"{a.artist} {a.title}", entity="song", limit=8)
+    plain = PLAIN_MIX.sub("", a.title).strip()               # shops often leave out "(Extended Mix)"
+    for title in dict.fromkeys(t for t in (a.title, plain) if t):
+        r = _get("https://itunes.apple.com/search", ua, term=f"{a.artist} {title}", entity="song", limit=8)
         for it in (r.json().get("results", []) if r else []):
-            if _match(a.artist, a.title, it.get("artistName", ""), it.get("trackName", "")) and it.get("artworkUrl100"):
+            if _match(a.artist, title, it.get("artistName", ""), it.get("trackName", "")) and it.get("artworkUrl100"):
                 out.append(("itunes", it["artworkUrl100"].replace("100x100bb", "1400x1400bb")))
                 break
-        q = f'artist:"{a.artist}" track:"{a.title}"' if a.artist else a.title
+        q = f'artist:"{a.artist}" track:"{title}"' if a.artist else title
         r = _get("https://api.deezer.com/search", ua, q=q)
         for it in (r.json().get("data", []) if r else []):
-            if _match(a.artist, a.title, it.get("artist", {}).get("name", ""), it.get("title", "")):
+            if _match(a.artist, title, it.get("artist", {}).get("name", ""), it.get("title", "")):
                 cover = it.get("album", {}).get("cover_xl")
                 if cover:
                     out.append(("deezer", cover))
                 break
+        if any(source in ("itunes", "deezer") for source, _ in out):
+            break
     return out
 
 
@@ -130,7 +135,11 @@ def embed(a: Analysis, cfg) -> None:
     got = fetch(a, cfg)
     if not got:
         return
-    data, mime, _ = got
+    put(path, got[0], got[1])
+
+
+def put(path: Path, data: bytes, mime: str) -> None:
+    """Write a cover into a file."""
     import base64
 
     import mutagen

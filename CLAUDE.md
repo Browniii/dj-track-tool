@@ -59,6 +59,9 @@ Serato, Rekordbox, Traktor and Engine DJ. See README.md for the user-facing desc
   lossless audio. lossprint (Hugging Face, MIT, 5.7 MB ONNX) claims to catch those; the user hasn't been asked/agreed to download it yet.
 
 ## The app
+- Closing the window leaves the server up for 45 s, and static files are read from disk: after code changes an old server showed a new page
+  (missing covers, old tempo results). Now `App.outdated()` compares file times when the page opens and `restart()` execs itself.
+- Raise `Analysis.version` when results get better: the list then offers "Update N songs".
 - `ui/server.py` stdlib HTTP server on 127.0.0.1; every /api call needs the page's token, files are only
   reachable by track id. `ui/jobs.py` runs one job at a time through the same functions as the CLI;
   `util.progress()` marks steps and is where a job can be stopped. `ui/settings.py` whitelists settings.

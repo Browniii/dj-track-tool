@@ -16,7 +16,7 @@ from . import library
 
 ANALYZE = ["sections", "beats", "key", "genre", "loudness", "metadata", "export"]
 STAGES = {"get": ["link", "search", "download", "verify", *ANALYZE], "analyze": ANALYZE,
-          "check": ["link", "verify"], "restore": ["export"], "export": ["export"], "models": ["models"]}
+          "check": ["link", "verify"], "restore": ["export"], "cover": ["cover"], "export": ["export"], "models": ["models"]}
 KEEP = 40                     # finished jobs to remember
 MAX_LINES = 400
 LIBRARY_EVERY = 250           # tracks between updates of the Rekordbox/Traktor/Engine files in a long job
@@ -284,6 +284,23 @@ class Runner:
             write_json(store_path(cfg, path), a.to_dict(), indent=None)
             os.utime(store_path(cfg, path), (added, added))      # it keeps its place in the list
             self.publish({"type": "track", "track": library.add(cfg, a)})
+
+    def _do_cover(self, job: Job, cfg) -> None:
+        """Look for a cover now, for one song."""
+        from .. import artwork, originals
+        progress("cover")
+        for p in map(Path, job.args["paths"]):
+            a = library.load(cfg, file_id(p))
+            if artwork.has_art(p):
+                job.note = "This song already has a cover."
+            elif a and (got := artwork.fetch(a, cfg)):
+                originals.keep(p, cfg)
+                artwork.put(p, got[0], got[1])
+                job.note = "Cover added."
+            else:
+                job.error = "No cover found for this artist and title. Check that both are spelled right."
+            library.thumb_path(cfg, file_id(p)).unlink(missing_ok=True)
+            self.publish({"type": "cover", "id": file_id(p)})
 
     def _do_restore(self, job: Job, cfg) -> None:
         from .. import originals

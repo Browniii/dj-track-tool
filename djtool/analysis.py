@@ -352,10 +352,13 @@ def timeline(a: Analysis, notation: str = "camelot") -> list[str]:
     info = [bpm, keys, f"Energy {a.energy_level}" if a.energy_level else "",
             f"{a.loudness['lufs']:.1f} LUFS" if a.loudness.get("lufs") is not None else ""]
     lines = [head, "  " + " | ".join(x for x in info if x)]
+    from .tempo import section_bpm
     for s in a.sections:
+        lo, hi = section_bpm(a.grid, s.start, s.end)
+        at = f"{lo:.0f}-{hi:.0f}" if round(lo) != round(hi) else f"{lo:.0f}"
         bar = "#" * max(1, round(s.energy * 10))
         mark = "  <-- DROP" if s.is_drop else ""
-        lines.append(f"    {_mmss(s.start):>6}  {s.label:<12} {K.format_key(s.key or a.key, notation):<4} {bar:<10}{mark}")
+        lines.append(f"    {_mmss(s.start):>6}  {s.label:<12} {at:<8} {K.format_key(s.key or a.key, notation):<4} {bar:<10}{mark}")
     return lines
 
 

@@ -29,6 +29,7 @@ const media = (id, part) => `/api/track/${id}/${part}?t=${encodeURIComponent(tok
 const keyText = k => k?.[S.notation] || '';
 const bpmText = t => t.variable && Math.round(t.bpm_min) !== Math.round(t.bpm_max)
   ? `${Math.round(t.bpm_min)}–${Math.round(t.bpm_max)}` : `${Math.round(t.bpm * 10) / 10}${t.tempo_sure === false ? ' ?' : ''}`;
+const sectionBpm = s => Math.round(s.bpm[0]) === Math.round(s.bpm[1]) ? String(Math.round(s.bpm[0] * 10) / 10) : `${Math.round(s.bpm[0])}–${Math.round(s.bpm[1])}`;
 const hueOf = camelot => camelot ? (parseInt(camelot) * 30 + 25) % 360 : 0;     // one step round the wheel = 30 degrees
 
 async function api(path, body) {
@@ -160,9 +161,9 @@ const select = guard(async (id, { reload = false, autoplay = false } = {}) => {
   $('sections').replaceChildren(...track.sections.map(s => {
     const key = keyText(s.key);
     return el('button', {
-      class: s.drop ? 'drop' : '', title: `${s.label}, ${mmss(s.start)}${key ? `, ${key}` : ''}`, onclick: () => seek(s.start),
+      class: s.drop ? 'drop' : '', title: `${s.label}, ${mmss(s.start)}, ${TEXT.bpm_of(sectionBpm(s))}${key ? `, ${key}` : ''}`, onclick: () => seek(s.start),
       style: { left: `${s.start / track.duration * 100}%`, width: `${(s.end - s.start) / track.duration * 100}%` },
-    }, track.key_regions.length > 1 ? `${s.label} ${key}` : s.label);
+    }, s.label, el('small', {}, track.key_regions.length > 1 ? `${sectionBpm(s)}  ${key}` : sectionBpm(s)));
   }));
   const drops = track.sections.some(s => s.drop);
   $('drop').textContent = drops ? TEXT.next_drop : TEXT.no_drops;
@@ -233,6 +234,7 @@ function refresh({ top = false } = {}) {
   S.list.sort(words[by] ? (a, b) => names.compare(get(a), get(b)) * dir : (a, b) => (get(a) - get(b)) * dir);
   const narrowed = filters.some(f => $(f).value) || S.mixes;
   $('clear').hidden = !narrowed;
+  drawOutdated();
   $('count').textContent = narrowed ? TEXT.some_tracks(S.list.length, S.tracks.length) : S.tracks.length ? TEXT.tracks(S.tracks.length) : '';
   $('spacer').style.height = `${S.list.length * ROW}px`;
   rows.querySelector('.empty')?.remove();
@@ -245,13 +247,18 @@ function refresh({ top = false } = {}) {
   drawRows();
 }
 
-const NO_ART = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7', noArt = new Set();
-const cover = t => `${media(t.id, 'thumb')}&v=${t.added}`;
+const NO_ART = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7', noArt = new Set(), newCover = new Map();
+const cover = t => `${media(t.id, 'thumb')}&v=${t.added}${newCover.get(t.id) || ''}`;
 function showCover(img, t) {
   const url = cover(t);
   if (noArt.has(url)) return img.src = NO_ART;
   img.onerror = () => { noArt.add(url); img.onerror = null; img.src = NO_ART; };
   img.src = url;
+}
+function coverChanged(id) {
+  newCover.set(id, `-${Date.now()}`);
+  for (const n of pool) if (n.track?.id === id) showCover(n.cells[0].firstChild, n.track);
+  if (S.current?.id === id) showCover($('cover'), S.byId.get(id) || S.current);
 }
 let thumbTimer;
 function drawThumbs() {
@@ -351,6 +358,14 @@ const loadTracks = guard(async () => {
   setTracks(await api('tracks'));
   if (!S.current && S.tracks.length) await select(firstTrack());
 });
+$('outdated').onclick = guard(async () => { $('outdated').disabled = true; await api('jobs', { kind: 'analyze', outdated: true }); });
+function drawOutdated() {
+  const n = S.tracks.filter(t => t.old).length, b = $('outdated');
+  if (!n) b.disabled = false;
+  b.hidden = !n;
+  b.textContent = TEXT.update(n);
+  b.title = TEXT.update_hint;
+}
 let refreshDue;
 function putTrack(t) {                                                  // one track was analyzed: no need to load the whole library again
   const old = S.byId.get(t.id);
@@ -375,6 +390,7 @@ function openMenu(t, x, y) {
     null,
     [TEXT.d.quality, job({ kind: 'check' })],
     [TEXT.d.redo, job({ kind: 'analyze', force: true })],
+    [TEXT.d.cover, job({ kind: 'cover' })],
     [TEXT.d.restore, job({ kind: 'restore' })],
   ];
   const menu = $('menu');
@@ -513,6 +529,7 @@ async function toggleLog(id) {
 }
 function finished(j) {
   if (j.error || j.note) toast(j.error || j.note);
+  $('outdated').disabled = false;
   if (j.kind === 'check') showJobs(true);
   if (j.kind === 'get' && j.tracks.length && audio.paused) select(j.tracks[0]);        // never interrupt what's playing
 }
@@ -529,6 +546,7 @@ function listen() {
     const m = JSON.parse(e.data);
     if (m.type === 'track') putTrack(m.track);
     if (m.type === 'library') loadTracks();
+    if (m.type === 'cover') coverChanged(m.id);
     if (m.type === 'log' && S.openLogs.has(m.id)) {
       S.logs.get(m.id).push(m.line);
       const pre = $('jobs').querySelector(`[data-log="${m.id}"]`);
@@ -583,6 +601,7 @@ const openDetails = guard(async id => {
       [D.loudness, t.lufs != null && `${t.lufs.toFixed(1)} LUFS`],
       [D.peak, t.loudness.true_peak_db != null && `${t.loudness.true_peak_db.toFixed(1)} dB`],
       ...Object.entries(D.meta).map(([k, name]) => [name, t.meta[k] && String(t.meta[k])])])),
+    t.sections.length > 0 && group([D.sections, ''], facts(t.sections.map(s => [`${mmss(s.start)}  ${s.label}`, `${TEXT.bpm_of(sectionBpm(s))}, ${keyText(s.key)}`]))),
     t.checks.length > 0 && group([D.checks, ''],
       ...t.checks.map(c => status(D.check[c.name] || c.name, { pass: 'ok', fail: 'bad', warn: 'warn' }[c.status] || '', c.detail, true))),
     group([D.file, ''], facts([[D.format, qualityText(t)], [D.real, t.lossless && (t.fake == null ? D.real_unknown : t.fake ? D.real_fake : D.real_ok)], [D.path, t.path], [D.source, t.source]])),

@@ -53,9 +53,10 @@ input[type=range] { width: 100px; padding: 0; border: 0; background: none; accen
 .overview { position: relative; height: 46px; background: #0d0f11; border-top: 1px solid var(--line); cursor: pointer; touch-action: none; }
 .overview canvas { display: block; width: 100%; height: 100%; }
 .playhead { position: absolute; top: 0; bottom: 0; left: -1px; width: 2px; background: #fff; pointer-events: none; }
-.sections { position: relative; height: 22px; overflow: hidden; }
+.sections { position: relative; height: 36px; overflow: hidden; }
 .sections button { position: absolute; top: 0; bottom: 0; padding: 0 5px; border: 0; border-right: 1px solid var(--panel); background: var(--raise); color: var(--ink-2);
   text-align: left; font-size: 12px; white-space: nowrap; overflow: hidden; cursor: pointer; }
+.sections small { display: block; font-size: 11px; white-space: pre; font-variant-numeric: tabular-nums; opacity: .8; }
 .sections button:hover { background: var(--raise-2); }
 .sections .drop { background: #6b3716; color: #ffd9c0; }
 .sections .drop:hover { background: #81431b; }

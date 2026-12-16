@@ -9,6 +9,7 @@ import queue
 import re
 import secrets
 import subprocess
+import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -31,6 +32,20 @@ CSP = ("default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe
        "media-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
 
 
+UPDATING = """<!DOCTYPE html><meta charset="utf-8"><title>DJ Track Tool</title>
+<body style="margin:0;height:100vh;display:grid;place-items:center;background:#0e1013;color:#fff;font:16px Segoe UI,sans-serif"><p id="p">Updating</p>
+<script>const end = Date.now() + 40000;
+setInterval(async () => {
+  try { if ((await (await fetch('/api/ping')).json()).started !== "%s") location.reload(); } catch {}
+  if (Date.now() > end) document.getElementById('p').textContent = 'The update did not start. Close this window and open the app again.';
+}, 400);</script>"""
+
+
+def _code() -> dict[str, float]:
+    """When each of the app's Python files was last changed."""
+    return {str(f): f.stat().st_mtime for f in Path(__file__).resolve().parents[1].rglob("*.py")}
+
+
 class HttpError(Exception):
     def __init__(self, status: int, message: str):
         super().__init__(message)
@@ -41,6 +56,7 @@ class App:
     def __init__(self, config_path=None, port: int = 8765):
         self.config_path, self.port = config_path, port
         self.token = secrets.token_urlsafe(24)
+        self.started, self.code = secrets.token_hex(6), _code()
         self.runner = Runner(config_path)
         self.hosts = {f"127.0.0.1:{port}", f"localhost:{port}"}
         self._convert_lock = threading.Lock()
@@ -49,6 +65,21 @@ class App:
     @property
     def cfg(self):
         return C.load(self.config_path)
+
+    def outdated(self) -> bool:
+        """The app's files changed since this server started, and nothing is running that a restart would stop."""
+        return not self.runner.busy and _code() != self.code
+
+    def restart(self) -> None:
+        """Start again in the same process with the new files. The page waits for it."""
+        time.sleep(0.4)                                  # the answer to the page goes out first
+        if self.runner.busy:
+            return
+        log.info("The app was updated, starting again.")
+        args = sys.argv[1:]
+        if "ui" in args and "--no-open" not in args:
+            args = [*args, "--no-open"]                  # the window is already there
+        os.execv(sys.executable, [sys.executable, "-m", "djtool", *args])
 
     # --- reading ----------------------------------------------------------
     def _check_files(self) -> None:
@@ -85,7 +116,7 @@ class App:
     def thumb(self, tid: str) -> bytes:
         """Small square cover for the list, made once. Empty when there is no artwork."""
         f = library.thumb_path(self.cfg, tid)
-        if not f.exists():
+        if not f.exists() or (not f.stat().st_size and time.time() - f.stat().st_mtime > 86400):   # "no cover" is looked at again
             with self._thumb_slots:
                 art, small = self.art(tid), b""
                 if art:
@@ -123,6 +154,11 @@ class App:
                 raise HttpError(400, "Paste a link or type Artist - Title.")
             return {"jobs": [self.runner.add("get", q, {"query": q}).id for q in queries[:200]]}
         if kind == "analyze":
+            if body.get("outdated"):
+                paths = library.outdated(self.cfg)
+                if not paths:
+                    raise HttpError(400, "Every song is up to date.")
+                return {"jobs": [self.runner.add("analyze", f"{len(paths):,} songs from an older version", {"paths": paths}).id]}
             if body.get("track"):
                 a = self.track(body["track"])
                 paths, title = [a.path], a.title
@@ -137,6 +173,9 @@ class App:
             a = self.track(body.get("track", ""))
             return {"jobs": [self.runner.add("check", a.title, {"paths": [a.path],
                                                                 "link": str(body.get("link", "")).strip()}).id]}
+        if kind == "cover":
+            a = self.track(body.get("track", ""))
+            return {"jobs": [self.runner.add("cover", a.title, {"paths": [a.path]}).id]}
         if kind == "restore":
             a = self.track(body.get("track", ""))
             return {"jobs": [self.runner.add("restore", a.title, {"paths": [a.path]}).id]}
@@ -239,7 +278,7 @@ class Handler(BaseHTTPRequestHandler):
             if self.headers.get("Host") not in self.app.hosts:       # stops DNS tricks
                 raise HttpError(403, "Wrong address.")
             if path == "/api/ping":
-                return self._json({"app": "djtool", "version": __version__})
+                return self._json({"app": "djtool", "version": __version__, "started": self.app.started})
             if path.startswith("/api/"):
                 given = self.headers.get("X-Token") or query.get("t", [""])[0]
                 if not secrets.compare_digest(given.encode(), self.app.token.encode()):
@@ -271,6 +310,9 @@ class Handler(BaseHTTPRequestHandler):
             raise HttpError(404, "Not found.")
         body = f.read_bytes()
         if name == "index.html":
+            if self.app.outdated():                      # an old server with a new page shows wrong things
+                threading.Thread(target=self.app.restart, daemon=True).start()
+                return self._send((UPDATING % self.app.started).encode(), "text/html; charset=utf-8")
             body = body.replace(b"{{token}}", self.app.token.encode())
             return self._send(body, "text/html; charset=utf-8", headers={"Content-Security-Policy": CSP})
         mime = {".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8",
