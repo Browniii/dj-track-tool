@@ -11,7 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from djtool import keys as K  # noqa: E402
 from djtool.models import Analysis, GridMarker, Section  # noqa: E402
-from djtool.tempo import beats_between, build_grid, effective_bpm  # noqa: E402
+from djtool.tempo import beat_lines, beats_between, build_grid, effective_bpm, shares, with_bpm  # noqa: E402
 
 
 # ------------------------------------------------------------------- keys ---
@@ -86,6 +86,44 @@ def test_drifting_tempo_gets_bar_markers():
     grid, s = build_grid(beats, beats[::4])
     assert len(grid) > 5
     assert s["bpm_min"] < 120 and s["bpm_max"] > 124
+
+
+def test_double_time_part_is_its_own_bpm():
+    """Half a song counted at 130, half at 260: the beats stay in place, the BPM changes."""
+    beats, db = make_beats([(130, 100), (260, 160), (130, 100)], jitter=0)
+    grid, s = build_grid(beats, db)
+    part = shares(grid, beats[-1])
+    assert s["variable"] and sorted(round(b) for b, x in part if x > 0.05) == [130, 260]
+    lines = beat_lines(grid, beats[-1])
+    assert np.mean(np.abs(lines[:, None] - beats[None]).min(0) < 0.02) > 0.97
+
+
+def test_drift_around_the_edge_of_the_range():
+    beats = 0.3 + np.cumsum(60 / np.linspace(97.5, 103, 300))       # doubled, a part below 100 would show as 196
+    _, s = build_grid(beats, beats[::4])
+    assert s["bpm_max"] / s["bpm_min"] < 1.1
+
+
+def test_starts_at_the_first_beat():
+    beats, db = make_beats([(150, 200)], jitter=0)
+    grid, _ = build_grid(beats + 5.123, db + 5.123)
+    assert len(grid) == 1 and abs(grid[0].time - 5.123 - beats[0]) < 0.006
+
+
+def test_small_tempos_are_grouped_by_share():
+    grid = [GridMarker(0, 160, 0), GridMarker(90, 128, 240), GridMarker(90 + 13 * 60 / 128, 160, 253)]
+    part = shares(grid, 200)
+    assert [round(b) for b, _ in part] == [160, 128] and abs(part[1][1] - 0.0305) < 1e-3 and abs(sum(s for _, s in part) - 1) < 1e-3
+
+
+def test_typed_bpm():
+    grid = [GridMarker(0.5, 160, 0), GridMarker(0.5 + 101 * 60 / 160, 128, 101)]
+    half = with_bpm(grid, 80, 60)                               # 101 beats: the odd one keeps its own length
+    assert [round(effective_bpm(half, k)) for k in range(len(half))] == [80, 160, 64] and half[-1].time == grid[1].time
+    assert [round(m.bpm) for m in with_bpm(grid, 320, 60)] == [320, 256]
+    with pytest.raises(ValueError):
+        with_bpm(grid, 150, 60)
+    assert [(m.time, m.bpm) for m in with_bpm(grid[:1], 161.5, 120)] == [(0.5, 161.5)]
 
 
 def test_effective_bpm_lands_on_next_marker():
@@ -202,7 +240,9 @@ def test_steady_grid_survives_a_bad_breakdown():
     beats, db = make_beats([(140.0, 480)])
     mid = beats[200:260] + np.linspace(0, 0.2, 60)
     messy = np.sort(np.concatenate([beats[:200], mid, beats[260:], mid[::4] + 0.1]))
-    grid, s = build_grid(messy, db)
+    hits = np.zeros(int(beats[-1] * 1000) + 500)                  # the sound itself goes on steadily
+    hits[np.round(beats * 1000).astype(int)] = 1
+    grid, s = build_grid(messy, db, hits=hits)
     assert len(grid) == 1 and s["bpm"] == 140.0
     assert abs((grid[0].time - beats[0] + 0.2) % (60 / 140) - 0.2) < 0.01
 

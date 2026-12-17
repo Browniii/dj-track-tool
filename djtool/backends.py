@@ -38,12 +38,13 @@ def _beat_this_model(device: str):
     return Audio2Beats(checkpoint_path="final0", device=device, dbn=False)
 
 
-def beats_beat_this(path: Path, cfg) -> tuple[list[float], list[float]]:
+def beats_beat_this(path: Path, cfg) -> dict:
     # hand over the samples: Beat This!'s own file loader needs TorchCodec with newer PyTorch
     from .analysis import read_mono
-    track = _beat_this_model("cpu")                      # on a graphics card it runs in the section finder instead
-    beats, downbeats = track(read_mono(path), 44100)
-    return [float(b) for b in beats], [float(d) for d in downbeats]
+    track = _beat_this_model("cpu")                      # on a graphics card it runs in the section finder instead (there: LOUD)
+    frames = track.spect2frames(track.signal2spect(read_mono(path) * 1.414, 44100))
+    beats, downbeats = track.frames2beats(*frames)
+    return {"beats": [float(b) for b in beats], "downbeats": [float(d) for d in downbeats], "frames": [f.float().cpu().tolist() for f in frames]}
 
 
 def has_beat_this() -> bool:
@@ -133,7 +134,8 @@ def has_essentia() -> bool:
 
 def load_mono(path: Path, sr: int):
     import essentia.standard as es
-    return es.MonoLoader(filename=str(path), sampleRate=sr, resampleQuality=4)()
+    # the file of an analysis is at half volume (see probe.py); the genre models need it as loud as it was
+    return es.MonoLoader(filename=str(path), sampleRate=sr, resampleQuality=4)() * 2
 
 
 def key_of(audio: np.ndarray, profile: str, sr: int = 44100) -> tuple[str, float]:

@@ -3,7 +3,7 @@
 Runs inside allin1's own Python environment, not djtool's (see backends.SectionFinder):
     <allin1 python> sections_worker.py <auto|cuda|cpu>
 One JSON request per line on stdin {"wav": path, "sections": bool, "beats": "beat_this" or "allin1"},
-one JSON answer per line on stdout {"segments", "beats", "downbeats", "beats_by"}.
+one JSON answer per line on stdout {"segments", "beats", "downbeats", "frames", "beats_by"}.
 """
 import functools
 import json
@@ -17,6 +17,7 @@ os.environ.setdefault("OMP_WAIT_POLICY", "PASSIVE")       # waiting threads slee
 import numpy as np  # noqa: E402
 import torch  # noqa: E402
 
+LOUD = 1.414                                              # the tracker hears more at this volume; tempo_search was tuned with it
 STEMS = ["bass", "drums", "other", "vocals"]              # the order the model was trained with
 
 
@@ -115,7 +116,7 @@ class Finder:
             if w.getframerate() != 44100 or w.getsampwidth() != 2:
                 raise ValueError("needs a 44.1 kHz 16-bit WAV")
             x = np.frombuffer(w.readframes(w.getnframes()), dtype=np.int16).reshape(-1, w.getnchannels())
-        return x.astype(np.float32).T / 32768.0           # channels, samples
+        return x.astype(np.float32).T / 16384.0           # channels, samples; the file is at half volume (see probe.py)
 
     def stems(self, x: np.ndarray) -> list:
         """What `demucs.separate` does: normalize, split, undo, 16 bit."""
@@ -144,8 +145,11 @@ class Finder:
             return {}
         if self.tracker is None:
             self.tracker = Audio2Beats(checkpoint_path="final0", device=self.device, dbn=False)
-        beats, downbeats = self.tracker(x.mean(0), 44100)
-        return {"beats": [float(b) for b in beats], "downbeats": [float(b) for b in downbeats], "beats_by": "beat_this"}
+        t = self.tracker
+        frames = t.spect2frames(t.signal2spect(x.mean(0) * LOUD, 44100))   # how sure it is, 50 times a second
+        beats, downbeats = t.frames2beats(*frames)
+        return {"beats": [float(b) for b in beats], "downbeats": [float(b) for b in downbeats], "beats_by": "beat_this",
+                "frames": [[round(v, 2) for v in f.float().cpu().tolist()] for f in frames]}
 
     @torch.no_grad()
     def find(self, wav: str, sections: bool, beats: str) -> dict:

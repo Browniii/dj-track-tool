@@ -49,18 +49,19 @@ Double-click **`DJ Track Tool.exe`** (keep it in this folder; make a shortcut fo
 - The list is built for big libraries: search, sorting and scrolling stay instant with 5,000 songs. Filter by text, BPM range, key or energy; click a column to sort. Put words in "quotes" to find them exactly.
 - The top strip shows the beats and bar numbers around the playhead: drag it to scrub, use the mouse wheel to zoom. Click the overview or a section below it to jump there.
 - **Quality** column: `Fake FLAC?` in red means high frequencies are missing, so the file was probably an MP3 before. Click the column to put those on top, or search for `fake`. It's a hint, not proof: it misses some fakes (AAC, Opus, V0 MP3) and can be wrong about old or very dull recordings.
-- **BPM** with a `?` means the tool isn't sure. *Details* shows how many beats one steady tempo explains.
+- **Click a song** to open its details on the right: a pie chart with how much of the song has which BPM (under 5% goes into *Others*), the first beat of every part, sections, tags and file info. Click a BPM or section to jump there.
+- **BPM** shows the most common one; `160 +1` means one more BPM in that song. With a `?` the tool isn't sure.
 - **Your own work is safe:** before a file is changed for the first time, its tags, comment and Serato cues are saved. Cue points you set yourself are never replaced, and your comment stays behind the tool's. *Right-click → Put original tags back* undoes everything (covers the tool added stay).
-- **Each section** shows its BPM and key under the waveform and in *Details*.
+- **Each section** shows its BPM and key under the waveform and in the details.
 - **Long names and genres** take two lines, hovering shows all of it, and you can drag the column edges (double-click resets them).
 - **Closing the window** stops everything. Unfinished songs go on the next time you open it.
 - **After an update**, songs analyzed by an older version are updated when you open the app. With more than 25 of them, *Update songs* appears above the list instead, because that can take hours.
-- **Edit** (right-click or F2): title, artist, genre, album, year, label and remixer, saved in the file. Analyzing again never undoes your edits.
+- **Edit**: double-click a title, artist, BPM, key, genre or any field in the details (F2 or right-click edits several at once). It is saved in the file, and analyzing again never undoes it. A song with several BPMs can only be doubled or halved.
 - **Remove or delete:** Del takes a song off the list and leaves the file alone, with *Undo*. Shift+Del moves the file to the Windows Recycle Bin, after asking.
 - **Several songs at once:** Ctrl+click, Shift+click or Ctrl+A, then right-click.
 - **No cover?** *Right-click → Find cover* searches again for that song.
 - **Right-click** a song for: play, what mixes with it, everything by that artist, copy its name, Show in Explorer, details, check quality, analyze again.
-- **Mixes with this** shows only tracks with a matching key and a tempo within 6%.
+- **Mixes with this** shows only tracks with a matching key and a tempo within 6%. BPMs with less than 5% of a song don't count.
 
 | Key | Does |
 |---|---|
@@ -148,7 +149,7 @@ It's **accepted with a warning** if nothing could confirm the identity, for exam
 
 The project's own code covers what no library does:
 - turning beat times into tempo-change grid markers
-- one tempo or several: the grid is built both ways and scored against the hits in the sound, several only win when clearly better
+- one tempo or several: many possible grids are fitted to the hits in the sound and the best way through the song wins. Checked against about 1,050 osu! maps, whose BPM and offset are set by hand: 98% of the BPM right in songs with one tempo, 80% in songs with several
 - sections always start on a bar line of the grid
 - artist and title from YouTube texts: checked with iTunes and Deezer, then Claude with web search as a last resort (optional, needs Claude Code logged in)
 - per-section key smoothing

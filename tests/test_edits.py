@@ -10,7 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from djtool import config, edits, originals  # noqa: E402
 from djtool.exporters import tags  # noqa: E402
-from djtool.models import Analysis, GridMarker  # noqa: E402
+from djtool.models import Analysis, GridMarker, KeyRegion  # noqa: E402
 from djtool.ui import desktop, library, server  # noqa: E402
 from djtool.util import file_id, write_json  # noqa: E402
 
@@ -105,3 +105,20 @@ def test_never_deletes_where_there_is_no_bin(monkeypatch):
     with pytest.raises(ValueError, match="Recycle Bin"):
         desktop.recycle(["x"])
     assert not any("Bin]::Send" in s for s in ran)
+
+
+def test_bpm_and_key_can_be_typed(tmp_path, cfg):
+    cfg["export"]["targets"] = ["tags", "serato"]
+    p, a = _song(tmp_path, cfg, "a.mp3", key="Am", key_regions=[KeyRegion(0, 1, "Am", 0.9)])
+    with pytest.raises(ValueError):
+        edits.clean({"bpm": "fast"})
+    with pytest.raises(ValueError):
+        edits.clean({"key": "H"})
+    edits.apply(a, edits.clean({"bpm": "174,5", "key": "9A"}), cfg)
+    assert (a.bpm, a.grid[0].bpm, a.key, a.key_regions[0].key) == (174.5, 174.5, "Em", "Em") and len(a.beats) >= 3
+    raw = mutagen.File(str(p)).tags
+    assert str(raw["TBPM"]).startswith("174") or str(raw["TBPM"]).startswith("175")
+    new = Analysis(path=str(p), duration=1, bpm=87, grid=[GridMarker(0, 87, 0)], key="C")          # analyzed again
+    edits.again(new, a.edits)
+    assert (new.bpm, new.key) == (174.5, "Em")
+    assert edits.undo(new) and (new.bpm, new.key) == (87, "C")

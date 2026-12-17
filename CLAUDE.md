@@ -33,15 +33,19 @@ Serato, Rekordbox, Traktor and Engine DJ. See README.md for the user-facing desc
 
 - A test config needs its own `library_dir` too, or test songs end up in the user's real library (happened once).
 
-## Tempo (`tempo.py`)
-- The tracker answers in 20 ms steps and wanders in breakdowns. So: one tempo fitted over the whole song and aligned to the hits
-  (`attacks`, `_align`); several tempos (`_stretches`, `_follow`) only win in `_best_grid` when they score clearly better.
-- Measured on generated songs: 23 steady tempos 80-175.5 all within 0.02 BPM, grid within 1 ms (7 ms when 127.98 is rounded to 128).
-  Changing tempos: 7 of 8 right; a jump 100 to 150 is read as 100 and marked "not sure". Real music: only two songs so far
-  (155.00 and 130.00, one tempo each; the old version gave 119 and 55 markers).
-- INCAЯNATE: the user says it has several BPMs. Measured: one 260 pulse all the way through (the beats stay within 20 ms of it) while the drums
-  switch between 130, 260 and faster rolls. Ask for times and BPMs before changing the detector for it.
-- Confidence is in `Analysis.tempo` and shows as `?` in the list.
+## Tempo (`tempo_search.py` finds the stretches, `tempo.py` makes the grid)
+- Built and measured on the user's osu! maps (`.osu` [TimingPoints] = correct BPM and offset; https://osu.ppy.sh/wiki/osu!_File_Formats/Osu_(file_format)).
+  Never put osu! audio or maps in the repo. Hits are 24 ms later than the map's lines (how osu! decodes MP3s), constant.
+- Result, 826 one-tempo songs / 231 with several, half of them never used for tuning: BPM right 98% / 80%, beats within 35 ms of the map 97% / 89%,
+  one-tempo songs shown as such 97%. The version before: 95% / 63-75%, 88-92% / 72-80%, 89-92%.
+- User's requirements: Breakthru = one tempo (155). INCAЯNATE = several: the pulse stays 130/260 and the tracker's counting switches, shown as 130 and 260.
+  Every stretch has its own offset; where two don't meet, one beat of odd length joins them (`_join`).
+- BPMs are folded to 100-200 (`analysis.bpm_range`; the old default [70, 180] in a config.yaml is ignored). Up to 125 BPM, the tracker counting double
+  anywhere means the song is twice as fast (`_with_double`): 105 was 210 in nearly every map. Above that it's a real switch.
+- The tracker is sensitive to volume: it gets mono * 1.414 (`LOUD`), like in the benchmark. The analysis WAV is at half volume so loud songs don't clip;
+  every reader multiplies it back (`read_mono`, `sections_worker.read`, `load_mono`).
+- `shares()`: tempos under 5% (`SMALL`) are "Others", don't count for matching, the BPM filter or "variable".
+- Weak: ramps that change every few beats (end of Multigenre Smackdown), downbeats weren't measured.
 
 ## Finding the song in a YouTube video (`identify.py`)
 - YouTube's music details, then title/description splits checked with iTunes/Deezer, then Claude, then the best guess.
@@ -53,6 +57,8 @@ Serato, Rekordbox, Traktor and Engine DJ. See README.md for the user-facing desc
   kept, own comment goes behind `||`. "Own" = differs from the hash/text remembered in `written`. Found the hard way: the tool used to wipe them.
 
 ## Editing and deleting (`edits.py`, `server.change_tracks`)
+- `bpm` and `key` can be edited too: they change the grid/keys and run `export_file`. Several tempos: only half or double (`tempo.with_bpm`).
+- Double-click on anything with `data-field` edits it in place (list, deck, side panel); double-click elsewhere in a row plays.
 - Edits go straight to the file and don't wait in the job queue; `Runner.files` keeps them and a job from writing at the same time. They are
   stored in `Analysis.edits` ({now, was}) and put on top of every new analysis. *Put original tags back* drops them.
 - Remove moves the analysis to `library/removed` (Undo). Delete only ever uses the Recycle Bin (`desktop.recycle`): drives that aren't

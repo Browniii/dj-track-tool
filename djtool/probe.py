@@ -51,8 +51,11 @@ def probe(path: str | Path, cfg=None) -> AudioInfo:
     )
 
 
+HALF = "volume=0.5"                # loud songs go over full scale when decoded; at half volume nothing is cut off
+
+
 def to_wav(src: str | Path, dst: str | Path, sr: int | None = None, mono: bool = False,
-           start: float | None = None, duration: float | None = None, cfg=None) -> Path:
+           start: float | None = None, duration: float | None = None, cfg=None, half: bool = False) -> Path:
     """Decode anything ffmpeg can read to WAV (some tools only accept WAV)."""
     exe = require("ffmpeg", (cfg or {}).get("tools", {}).get("ffmpeg") if cfg else None)
     cmd = [exe, "-v", "error", "-y"]
@@ -65,6 +68,8 @@ def to_wav(src: str | Path, dst: str | Path, sr: int | None = None, mono: bool =
         cmd += ["-ar", str(sr)]
     if mono:
         cmd += ["-ac", "1"]
+    if half:
+        cmd += ["-af", HALF]
     cmd += ["-c:a", "pcm_s16le", str(dst)]
     run(cmd)
     return Path(dst)

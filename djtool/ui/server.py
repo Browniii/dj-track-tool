@@ -222,6 +222,11 @@ class App:
                 with self.runner.files:
                     edits.apply(a, values, cfg)
                     row = library.keep(cfg, a)
+            except ValueError as e:                      # a BPM this song can't have
+                if len(ids) == 1:
+                    raise HttpError(400, str(e)) from None
+                failed.append(f"{a.title} ({e})")
+                continue
             except Exception as e:  # noqa: BLE001
                 log.warning("Not changed: %s: %s", Path(a.path).name if a else tid, e)
                 failed.append(f"{a.title if a else tid} ({e})")

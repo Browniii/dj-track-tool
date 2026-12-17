@@ -10,10 +10,10 @@ export const TEXT = {
   activity: 'Activity',
   filter: 'Search library',
   mixes: 'Mixes with this',
-  mixes_hint: 'Only tracks with a matching key and a tempo within 6%',
+  mixes_hint: 'Only tracks with a matching key and a tempo within 6%. BPMs with less than 5% of a song don\'t count.',
   unknown_artist: 'Unknown artist',
   bpm: 'BPM', key: 'Key', energy: 'Energy', any: 'Any', clear: 'Clear filters', bpm_from: 'Lowest BPM', bpm_to: 'Highest BPM',
-  shortcuts: 'F2 edit   Del remove   Space play   \u2190 \u2192 section   \u2191 \u2193 track   D drop   M mixes   , . 5 seconds   Ctrl+F search',
+  shortcuts: 'Double-click or F2 edit   Del remove   Space play   \u2190 \u2192 section   \u2191 \u2193 track   D drop   M mixes   , . 5 seconds   Ctrl+F search',
   zoom: 'Drag to move, scroll to zoom',
   tracks: n => n === 1 ? '1 track' : `${n.toLocaleString()} tracks`,
   some_tracks: (n, all) => `${n.toLocaleString()} of ${all.toLocaleString()}`,
@@ -72,14 +72,20 @@ export const TEXT = {
     fields: { title: 'Title', artist: 'Artist', genres: 'Genre', album: 'Album', year: 'Year', label: 'Label', remixer: 'Remixer' }, genres_sub: 'Commas between genres',
   },
 
-  // details sheet
+  // the panel on the right
+  p: {
+    tempo: 'Tempo', song: 'Song', one: 'BPM, one tempo', most: 'most common BPM', others: 'Others', others_hint: 'All BPMs with less than 5% of the song',
+    change: 'Double-click to change', none: 'Not set', go: bpm => `Go to the first part with ${bpm} BPM`,
+    first_beat: 'First beat', changes: n => `Where the ${n} parts start`, unsure: 'Not sure about this one, check the beat lines by ear.',
+  },
+
+  // details
   d: {
-    title: 'Details', explorer: 'Show in Explorer', quality: 'Check quality', redo: 'Analyze again', restore: 'Put original tags back', cover: 'Find cover', sections: 'Sections',
+    explorer: 'Show in Explorer', quality: 'Check quality', redo: 'Analyze again', restore: 'Put original tags back', cover: 'Find cover', sections: 'Sections',
     checks: 'Checks when it was downloaded', file: 'File', path: 'Location', format: 'Format', real: 'Real lossless', real_ok: 'No sign of a fake', real_fake: 'Probably fake: high frequencies are missing', real_unknown: 'Not checked', source: 'Found from',
-    genres: 'Genre', moods: 'Mood', key: 'Key', tempo: 'Tempo', tempo_fit: 'Tempo check',
-    one_tempo: (fit, sure) => `One tempo, fits ${fit}% of the beats${sure ? '' : '. Not sure, check it by ear'}`,
-    more_tempos: (one, fit, sure) => `Tempo changes: one tempo fits ${one}% of the beats, this grid ${fit}%${sure ? '' : '. Not sure, check it by ear'}`, loudness: 'Loudness', peak: 'True peak',
-    meta: { album: 'Album', year: 'Year', label: 'Label', catalog: 'Catalog number', isrc: 'ISRC', mix: 'Mix', remixer: 'Remixer' },
+    moods: 'Mood', key: 'Key',
+    loudness: 'Loudness', peak: 'True peak',
+    meta: { catalog: 'Catalog number', isrc: 'ISRC' },
     check: { decode: 'File is intact', duration: 'Length', acoustid: 'Fingerprint', reference: "Matches the link's audio", spectrum: 'Real quality', identity: 'Right song' },
   },
 

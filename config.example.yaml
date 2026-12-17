@@ -22,7 +22,7 @@ analysis:
   sections: allin1                       # allin1 (verse/chorus/...) or phrases (16-bar blocks named by energy)
   key_profile: edma                      # edma suits electronic music; temperley/krumhansl for pop/rock
   round_bpm: true
-  bpm_range: [70, 180]
+  bpm_range: [100, 200]                  # the BPM is halved or doubled to land in here
 
 energy:
   high: 0.60                             # energy score at/above this = High

@@ -27,8 +27,9 @@ const mmss = t => `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2
 const idle = fn => { let due; return () => { due ??= requestAnimationFrame(() => { due = null; fn(); }); }; };     // at most once a frame
 const media = (id, part) => `/api/track/${id}/${part}?t=${encodeURIComponent(token)}`;
 const keyText = k => k?.[S.notation] || '';
-const bpmText = t => t.variable && Math.round(t.bpm_min) !== Math.round(t.bpm_max)
-  ? `${Math.round(t.bpm_min)}–${Math.round(t.bpm_max)}` : `${Math.round(t.bpm * 10) / 10}${t.tempo_sure === false ? ' ?' : ''}`;
+const tempos = t => t.tempos?.length ? t.tempos : [[t.bpm, 1]];          // [bpm, share of the song], without those under 5%
+const bpmText = t => `${Math.round(t.bpm * 10) / 10}${tempos(t).length > 1 ? ` +${tempos(t).length - 1}` : ''}${t.tempo_sure === false ? ' ?' : ''}`;
+const bpmHint = t => tempos(t).length > 1 ? tempos(t).map(([b, p]) => `${TEXT.bpm_of(Math.round(b * 10) / 10)} ${Math.round(p * 100)}%`).join(', ') : '';
 const sectionBpm = s => Math.round(s.bpm[0]) === Math.round(s.bpm[1]) ? String(Math.round(s.bpm[0] * 10) / 10) : `${Math.round(s.bpm[0])}–${Math.round(s.bpm[1])}`;
 const hueOf = camelot => camelot ? (parseInt(camelot) * 30 + 25) % 360 : 0;     // one step round the wheel = 30 degrees
 
@@ -156,7 +157,8 @@ const select = guard(async (id, { reload = false, autoplay = false } = {}) => {
     bpm: bpmText(track), key: keyText(track.key) + (keys.length > 1 ? ` +${keys.length - 1}` : ''),
     energy: track.energy, lufs: track.lufs?.toFixed(1),
   };
-  $('facts').replaceChildren(...Object.entries(info).filter(f => f[1]).map(([k, v]) => el('div', {}, el('dt', {}, TEXT.facts[k]), el('dd', {}, v))));
+  $('facts').replaceChildren(...Object.entries(info).filter(f => f[1]).map(([k, v]) => el('div', ['bpm', 'key'].includes(k) ? { 'data-field': k, title: TEXT.p.change } : {}, el('dt', {}, TEXT.facts[k]), el('dd', {}, v))));
+  if (!$('side').hidden) drawSide(track);
   wave.setTrack(track, S.rate);
   $('sections').replaceChildren(...track.sections.map(s => {
     const key = keyText(s.key);
@@ -183,6 +185,8 @@ const select = guard(async (id, { reload = false, autoplay = false } = {}) => {
 });
 
 function blank() {
+  if (!$('side').hidden) { $('side').hidden = true; $('open-details').ariaPressed = 'false'; }
+  S.side = null;
   S.current = S.picked = null;
   wanted++;
   audio.pause();
@@ -206,6 +210,7 @@ const names = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' 
 const COLS = [['title', 'title'], ['artist', 'artist'], ['bpm', 'bpm', 1], ['key', 'key'], ['energy', 'energy'], ['drops', 'drops', 1], ['genre', 'genre'], ['quality', 'quality'],
   ['lufs', 'lufs', 1], ['length', 'duration', 1], ['added', 'added', 1]];
 const WIDE = ['title', 'artist', 'genre'];                                // share the free space, the others have a fixed width
+const EDIT = { title: 'title', artist: 'artist', bpm: 'bpm', key: 'key', genre: 'genres' };          // double-click changes these
 const DIM = ['artist', 'genre', 'quality', 'lufs', 'added', 'drops'];
 const keyOrder = t => t.key.camelot ? parseInt(t.key.camelot) * 2 + (t.key.camelot.endsWith('B') ? 1 : 0) : 99;
 const qualityText = t => t.fake ? TEXT.fake(t.format) : t.lossless || !t.kbps ? t.format : `${t.format} ${t.kbps}`;
@@ -221,7 +226,8 @@ function mixesWith(a, b) {                                              // same 
   const ka = a.key.camelot, kb = b.key.camelot;
   if (!ka || !kb || a.id === b.id) return false;
   const d = Math.abs(parseInt(ka) - parseInt(kb)), step = Math.min(d, 12 - d);
-  return (ka.at(-1) === kb.at(-1) ? step <= 1 : step === 0) && [0.5, 1, 2].some(k => Math.abs(b.bpm * k / a.bpm - 1) <= 0.06);
+  return (ka.at(-1) === kb.at(-1) ? step <= 1 : step === 0) 
+    && tempos(a).some(([x]) => tempos(b).some(([y]) => [0.5, 1, 2].some(k => Math.abs(y * k / x - 1) <= 0.06)));
 }
 
 const filters = ['filter', 'bpm-from', 'bpm-to', 'key', 'energy'];
@@ -229,7 +235,7 @@ function refresh({ top = false } = {}) {
   const find = ($('filter').value.toLowerCase().match(/"[^"]+"|[^\s"]+/g) || []).map(w => w.replaceAll('"', '')), key = $('key').value, energy = $('energy').value;
   const from = +$('bpm-from').value || 0, to = +$('bpm-to').value || Infinity, mix = S.mixes && (S.mixWith || S.current);
   const { by, up } = S.sort, dir = up ? 1 : -1;
-  S.list = S.tracks.filter(t => t.bpm >= from && t.bpm <= to && (!key || t.key.camelot === key) && (!energy || t.energy === energy)
+  S.list = S.tracks.filter(t => tempos(t).some(([b]) => b >= from && b <= to) && (!key || t.key.camelot === key) && (!energy || t.energy === energy)
     && find.every(w => t.text.includes(w)) && (!mix || t.id === mix.id || mixesWith(mix, t)));
   const get = words[by] || number[by];
   S.list.sort(words[by] ? (a, b) => names.compare(get(a), get(b)) * dir : (a, b) => (get(a) - get(b)) * dir);
@@ -269,7 +275,7 @@ function drawThumbs() {
 
 function makeRow() {
   const n = el('div', { class: 'row', role: 'option' }, ...COLS.map(([name, , num]) =>
-    el('div', { class: `c-${name}${num ? ' num' : ''}${DIM.includes(name) ? ' dim' : ''}` }, ...(name === 'key' ? [el('span', { class: 'keyed' })] : name === 'title' ? [el('img', { class: 'thumb', alt: '' }), el('span')] : WIDE.includes(name) ? [el('span')] : []))));
+    el('div', { class: `c-${name}${num ? ' num' : ''}${DIM.includes(name) ? ' dim' : ''}`, 'data-field': EDIT[name] }, ...(name === 'key' ? [el('span', { class: 'keyed' })] : name === 'title' ? [el('img', { class: 'thumb', alt: '' }), el('span')] : WIDE.includes(name) ? [el('span')] : []))));
   n.cells = [...n.children];
   pool.push(n);
   rows.append(n);
@@ -289,6 +295,7 @@ const drawRows = idle(() => {
       n.cells[0].firstChild.src = NO_ART;
       const texts = [null, null, bpmText(t), null, t.energy, t.drops || '', null, qualityText(t), t.lufs?.toFixed(1) ?? '', mmss(t.duration), date.format(t.added * 1000)];
       texts.forEach((v, k) => { if (v !== null) n.cells[k].textContent = v; });
+      n.cells[2].title = bpmHint(t);
       n.cells[7].classList.toggle('fake', !!t.fake);
       n.cells[7].title = t.fake ? TEXT.fake_hint : '';
       const key = n.cells[3].firstChild;
@@ -313,9 +320,11 @@ rows.addEventListener('click', e => {
     return drawMarked();
   }
   unmark();
+  if (S.current?.id === t.id) openDetails(t.id);
+  else { S.side = null; $('side').replaceChildren(); $('side').hidden = false; $('open-details').ariaPressed = 'true'; localStorage.side = 1; }     // the room is there at once, the details follow
   select(t.id);
 });
-rows.addEventListener('dblclick', e => { const t = e.target.closest('.row')?.track; if (t && !e.ctrlKey && !e.shiftKey) select(t.id, { autoplay: true }); });
+rows.addEventListener('dblclick', e => { const t = e.target.closest('.row')?.track; if (t && !e.ctrlKey && !e.shiftKey && !e.target.closest('[data-field]')) select(t.id, { autoplay: true }); });
 
 // Several songs at once: Ctrl+click, Shift+click, Ctrl+A
 function drawMarked() {
@@ -435,6 +444,7 @@ function putTrack(t) {                                                  // one t
   remember(t);
   if (old) S.tracks[S.tracks.indexOf(old)] = t; else S.tracks.push(t);
   refreshDue ??= setTimeout(() => { refreshDue = null; refresh(); }, 400);
+  if (t.id === S.side?.id && t.id !== S.current?.id && !$('side').hidden) openDetails(t.id);
   if (t.id === S.current?.id) select(t.id, { reload: true });
   else if (!S.current) select(t.id);
 }
@@ -515,6 +525,7 @@ function removed(ids) {
   refresh();
   if (!gone.has(S.picked) && !lost) return;
   const next = S.list[Math.min(Math.max(at, 0), S.list.length - 1)];
+  if (gone.has(S.side?.id)) showSide(false);
   S.picked = next?.id ?? null;
   if (lost && next && S.sheet !== 'delete') select(next.id); else drawRows();
 }
@@ -732,30 +743,112 @@ const group = ([title, line], ...kids) => el('section', { class: 'group' }, el('
 const facts = pairs => el('dl', { class: 'list' }, ...pairs.filter(p => p[1]).map(([k, v]) => el('div', {}, el('dt', {}, k), el('dd', {}, v))));
 const status = (name, kind, line, wide) => el('div', { class: `status ${kind}${wide ? ' wide' : ''}` }, el('span', {}, name), el('small', {}, line));
 
-$('open-details').onclick = () => openDetails(S.current.id);
-const openDetails = guard(async id => {
-  const t = S.current?.id === id ? S.current : await api(`track/${id}`), D = TEXT.d;
-  const act = body => guard(async () => { await api('jobs', { tracks: [t.id], ...body }); closeSheet(); });
-  openSheet('details', D.title, [
-    el('img', { class: 'big-cover', alt: '', src: media(id, 'art'), onerror: e => e.target.remove() }),
-    group([t.title, t.artist], facts([
-      [D.tempo, t.variable ? `${t.bpm_min.toFixed(1)} to ${t.bpm_max.toFixed(1)} BPM` : `${t.bpm.toFixed(2)} BPM`],
-      [D.tempo_fit, t.tempo?.chosen && (t.grid.length > 1 ? D.more_tempos(Math.round(t.tempo.one * 100), Math.round(t.tempo.chosen * 100), t.tempo.sure) : D.one_tempo(Math.round(t.tempo.chosen * 100), t.tempo.sure))],
-      [D.key, t.key_regions.length > 1 ? t.key_regions.map(r => `${keyText(r.key)} from ${mmss(r.start)}`).join(', ') : keyText(t.key)],
-      [D.genres, t.genres.join(', ')], [D.moods, t.moods.join(', ')],
-      [D.loudness, t.lufs != null && `${t.lufs.toFixed(1)} LUFS`],
+// ---- the panel on the right ----------------------------------------------
+const exact = n => String(Math.round(n * 100) / 100), short = n => String(Math.round(n * 10) / 10), percent = x => `${Math.round(x * 100)}%`;
+const precise = t => `${Math.floor(t / 60)}:${(t % 60).toFixed(3).padStart(6, '0')}`;
+const COLORS = 8;                                                       // more tempos than this go into "Others" too
+function tempoParts(t) {                                                // [bpm, share, colour], the rest without a bpm
+  const main = tempos(t).slice(0, COLORS).map(([bpm, part], i) => [bpm, part, `var(--c${i + 1})`]), rest = 1 - main.reduce((n, p) => n + p[1], 0);
+  return rest >= 0.005 ? [...main, [null, rest, 'var(--c0)']] : main;
+}
+function pie(parts) {
+  const ns = 'http://www.w3.org/2000/svg', svg = document.createElementNS(ns, 'svg'), at = x => `${(50 + 48 * Math.sin(x * 2 * Math.PI)).toFixed(2)} ${(50 - 48 * Math.cos(x * 2 * Math.PI)).toFixed(2)}`;
+  svg.setAttribute('viewBox', '0 0 100 100');
+  svg.setAttribute('class', 'pie');
+  svg.setAttribute('role', 'img');
+  svg.setAttribute('aria-label', parts.map(([bpm, part]) => `${bpm ? TEXT.bpm_of(short(bpm)) : TEXT.p.others} ${percent(part)}`).join(', '));
+  let from = 0;
+  for (const [bpm, part, color] of parts) {
+    const slice = document.createElementNS(ns, 'path'), tip = document.createElementNS(ns, 'title'), to = Math.min(from + part, 0.99999);
+    slice.setAttribute('d', `M50 50L${at(from)}A48 48 0 ${to - from > 0.5 ? 1 : 0} 1 ${at(to)}Z`);
+    slice.style.fill = color;
+    tip.textContent = `${bpm ? TEXT.bpm_of(short(bpm)) : TEXT.p.others}, ${percent(part)}`;
+    slice.append(tip);
+    svg.append(slice);
+    from += part;
+  }
+  return svg;
+}
+const jumpTo = (t, time) => guard(async () => { if (S.current?.id !== t.id) await select(t.id); seek(time); });
+// The grid as stretches: the single beats that join two of them aren't worth a line
+const stretches = t => t.grid.map((g, i) => ({ ...g, end: t.grid[i + 1]?.time ?? t.duration })).filter((g, i, all) => all.length === 1 || g.end - g.time > 1.2);
+function tempoBlock(t) {
+  const P = TEXT.p, parts = tempoParts(t), many = parts.length > 1, runs = stretches(t), changes = runs.length > 1 && many;
+  const first = bpm => runs.find(g => Math.abs(g.bpm - bpm) < Math.max(0.5, bpm * 0.006))?.time;
+  const tempo = t.tempo || {}, unsure = t.tempo_sure === false && el('p', { class: 'note' }, P.unsure);
+  return group([P.tempo], el('div', { class: 'tempo' }, many && pie(parts), el('div', {},
+    el('div', { class: 'big', 'data-field': 'bpm', title: P.change }, short(t.bpm), el('small', {}, many ? P.most : P.one))
+    , many && el('div', { class: 'legend' }, ...parts.map(([bpm, part, color]) => el('button', {
+      title: bpm ? P.go(short(bpm)) : P.others_hint, disabled: !bpm || first(bpm) === undefined, onclick: bpm && jumpTo(t, first(bpm)), style: { '--c': color },
+    }, el('i'), bpm ? TEXT.bpm_of(short(bpm)) : P.others, el('b', {}, percent(part))))))),
+  unsure,
+  t.grid.length > 0 && el('dl', { class: 'list' }, el('div', {}, el('dt', {}, P.first_beat), el('dd', {}, el('button', { class: 'link', onclick: jumpTo(t, t.grid[0].time) }, precise(t.grid[0].time))))),
+  changes && el('details', { class: 'more' }, el('summary', {}, P.changes(runs.length)), ...runs.map(g => el('button', { class: 'line', onclick: jumpTo(t, g.time) }, el('span', {}, precise(g.time)), TEXT.bpm_of(short(g.bpm))))));
+}
+const editable = (t, pairs) => el('dl', { class: 'list' }, ...pairs.map(([name, field, value]) => el('div', {}, el('dt', {}, name),
+  el('dd', field ? { 'data-field': field, title: TEXT.p.change, class: value ? '' : 'none' } : {}, value || TEXT.p.none))));
+function drawSide(t) {
+  const D = TEXT.d, F = TEXT.edit.fields, side = $('side'), keep = S.side?.id === t.id ? side.scrollTop : 0, open = S.side?.id === t.id && side.querySelector('details')?.open;
+  const act = body => guard(() => api('jobs', { tracks: [t.id], ...body }));
+  S.side = t;
+  side.replaceChildren(...[
+    el('header', {}, el('div', {}, el('h2', { 'data-field': 'title', title: TEXT.p.change }, t.title),
+      el('p', { 'data-field': 'artist', title: TEXT.p.change }, t.artist || TEXT.unknown_artist)), el('button', { class: 'btn small', onclick: () => showSide(false) }, TEXT.close)),
+    tempoBlock(t),
+    group([TEXT.p.song], editable(t, [
+      [D.key, 'key', t.key_regions.length > 1 ? t.key_regions.map(r => `${keyText(r.key)} ${mmss(r.start)}`).join(', ') : keyText(t.key)],
+      [F.genres, 'genres', t.genres.join(', ')], ...['album', 'year', 'label', 'remixer'].map(f => [F[f], f, t.meta[f] && String(t.meta[f])])]),
+    facts([[TEXT.energy, t.energy], [D.moods, t.moods.join(', ')], [D.loudness, t.lufs != null && `${t.lufs.toFixed(1)} LUFS`],
       [D.peak, t.loudness.true_peak_db != null && `${t.loudness.true_peak_db.toFixed(1)} dB`],
-      ...Object.entries(D.meta).map(([k, name]) => [name, t.meta[k] && String(t.meta[k])])])),
-    t.sections.length > 0 && group([D.sections, ''], facts(t.sections.map(s => [`${mmss(s.start)}  ${s.label}`, `${TEXT.bpm_of(sectionBpm(s))}, ${keyText(s.key)}`]))),
-    t.checks.length > 0 && group([D.checks, ''],
+      ...['catalog', 'isrc'].map(k => [D.meta[k], t.meta[k] && String(t.meta[k])])])),
+    t.sections.length > 0 && group([D.sections], ...t.sections.map(s => el('button', { class: `line${s.drop ? ' drop' : ''}`, onclick: jumpTo(t, s.start) },
+      el('span', {}, mmss(s.start)), s.label, el('small', {}, `${sectionBpm(s)}  ${keyText(s.key)}`)))),
+    t.checks.length > 0 && group([D.checks],
       ...t.checks.map(c => status(D.check[c.name] || c.name, { pass: 'ok', fail: 'bad', warn: 'warn' }[c.status] || '', c.detail, true))),
-    group([D.file, ''], facts([[D.format, qualityText(t)], [D.real, t.lossless && (t.fake == null ? D.real_unknown : t.fake ? D.real_fake : D.real_ok)], [D.path, t.path], [D.source, t.source]])),
-  ], [
-    el('button', { class: 'btn', onclick: () => openEdit([t]) }, TEXT.menu.edit(1)),
-    el('button', { class: 'btn', onclick: guard(() => api(`track/${t.id}/reveal`, {})) }, D.explorer),
-    el('button', { class: 'btn', onclick: act({ kind: 'check' }) }, D.quality),
-    el('button', { class: 'btn', onclick: act({ kind: 'analyze', force: true }) }, D.redo),
-  ]);
+    group([D.file], facts([[D.format, qualityText(t)], [D.real, t.lossless && (t.fake == null ? D.real_unknown : t.fake ? D.real_fake : D.real_ok)], [D.path, t.path], [D.source, t.source]]),
+      el('div', { class: 'acts' }, el('button', { class: 'btn small', onclick: guard(() => api(`track/${t.id}/reveal`, {})) }, D.explorer),
+        el('button', { class: 'btn small', onclick: act({ kind: 'check' }) }, D.quality), el('button', { class: 'btn small', onclick: act({ kind: 'analyze', force: true }) }, D.redo))),
+  ].filter(Boolean));
+  if (open && side.querySelector('details')) side.querySelector('details').open = true;
+  side.scrollTop = keep;
+}
+function showSide(on) {
+  if (on && !S.side) return;
+  $('side').hidden = !on;
+  $('open-details').ariaPressed = String(on);
+  localStorage.side = on ? 1 : '';
+}
+const openDetails = guard(async id => { drawSide(S.current?.id === id ? S.current : await api(`track/${id}`)); showSide(true); });
+$('open-details').onclick = () => $('side').hidden ? openDetails(S.current.id) : showSide(false);
+
+// ---- double-click a field to change it -----------------------------------
+const fieldValue = (t, f) => f === 'bpm' ? exact(t.bpm) : f === 'key' ? keyText(t.key) : f === 'genres' ? t.genres.join(', ') : String((f in t ? t[f] : t.meta?.[f]) ?? '');
+function editInPlace(t, field, node) {
+  const box = $('in-place'), r = node.getBoundingClientRect(), was = fieldValue(t, field);
+  let open = true;
+  const close = save => {
+    if (!open) return;
+    open = false;
+    const value = box.value.trim(), back = document.activeElement === box;
+    box.hidden = true;
+    if (back) rows.focus({ focusVisible: false });
+    if (save && value !== was) guard(async () => { await api('tracks/edit', { tracks: [t.id], values: { [field]: value } }); toast(TEXT.edit.saved(1)); })();
+  };
+  box.value = was;
+  box.ariaLabel = TEXT.edit.fields[field] || TEXT[field];
+  box.hidden = false;
+  const width = Math.max(r.width, 90);
+  Object.assign(box.style, { left: `${Math.min(r.left, innerWidth - width - 4)}px`, top: `${r.top + (r.height - 28) / 2}px`, width: `${width}px` });
+  box.onkeydown = e => { e.stopPropagation(); if (e.key === 'Enter') close(true); else if (e.key === 'Escape') close(false); };
+  box.onblur = () => close(true);
+  box.focus();
+  box.select();
+}
+addEventListener('dblclick', e => {
+  const node = e.target.closest?.('[data-field]');
+  if (!node || e.ctrlKey || e.shiftKey) return;
+  const t = rows.contains(node) ? node.closest('.row').track : $('side').contains(node) ? S.side : S.current;
+  if (t) editInPlace(t, node.dataset.field, node);
 });
 
 const openSettings = guard(async () => {
@@ -832,7 +925,7 @@ async function start() {
   drawHeads();
   if (!s.tracks.length) blank();
   setTracks(s.tracks);
-  if (S.tracks.length && !S.current) await select(firstTrack());
+  if (S.tracks.length && !S.current) { await select(firstTrack()); if (localStorage.side !== '' && S.current) openDetails(S.current.id); }
 }
 
 for (const n of document.querySelectorAll('[data-t]')) n.textContent = TEXT[n.dataset.t];

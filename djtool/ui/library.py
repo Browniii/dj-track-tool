@@ -10,11 +10,11 @@ from pathlib import Path
 
 from .. import keys as K
 from ..models import Analysis
-from ..tempo import effective_bpm, section_bpm
+from ..tempo import SMALL, effective_bpm, section_bpm, shares
 from ..util import read_json, to_windows_path, write_json
 
 _ID = re.compile(r"^[0-9a-f]{16}$")
-INDEX = 4                                        # raise when _summary changes, old index files are then rebuilt
+INDEX = 5                                        # raise when _summary changes, old index files are then rebuilt
 SAVE_AFTER = 25                                  # changed tracks before the index file is written again
 
 
@@ -92,7 +92,8 @@ def _summary(tid: str, a: Analysis, added: float) -> dict:
     return {
         "id": tid, "artist": a.artist, "title": a.title or Path(a.path).stem, "duration": round(a.duration, 2),
         "format": Path(a.path).suffix.lstrip(".").upper(),
-        "bpm": a.bpm, "bpm_min": a.bpm_min, "bpm_max": a.bpm_max, "variable": a.variable_tempo, "tempo_sure": a.tempo.get("sure", True),
+        "bpm": a.bpm, "bpm_min": a.bpm_min, "bpm_max": a.bpm_max, "variable": a.variable_tempo,
+        "tempos": [t for i, t in enumerate(shares(a.grid, a.duration)) if i == 0 or t[1] >= SMALL], "tempo_sure": "bpm" in a.edits or a.tempo.get("sure", True),
         "key": _key(a.key), "energy": a.energy_level, "energy_score": a.energy_score, "lufs": a.loudness.get("lufs"),
         "genres": a.genres, "moods": a.moods, "drops": len(a.drops), "added": added,
         "lossless": a.quality.get("lossless"), "kbps": a.quality.get("kbps", 0), "fake": a.quality.get("fake"),
@@ -214,6 +215,7 @@ def detail(tid: str, a: Analysis) -> dict:
     # the same grid every DJ program gets: straight lines between markers
     d["grid"] = [{"time": m.time, "bpm": effective_bpm(a.grid, i), "bar_beat": m.bar_beat, "meter": m.meter}
                  for i, m in enumerate(a.grid)]
+    d["edited"] = list(a.edits)
     d["path"] = to_windows_path(a.path)
     d["meta"] = {k: v for k, v in a.meta.items() if v and isinstance(v, (str, int, float))}
     d["loudness"] = a.loudness

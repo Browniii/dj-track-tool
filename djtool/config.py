@@ -42,8 +42,7 @@ DEFAULTS: dict = {
         "min_key_region_bars": 8,            # ignore key changes shorter than this
         "key_change_min_strength": 0.55,     # how sure the detector must be to accept a key change
         "round_bpm": True,                   # snap 127.98 -> 128.00 when the grid still fits
-        "tempo_tolerance": 0.6,              # % change that starts a new tempo region
-        "bpm_range": [70, 180],
+        "bpm_range": [100, 200],             # half or double the BPM to land in here
         "genre_ml": True,
         "mood_ml": True,
         "genre_threshold": 0.15,
@@ -153,4 +152,7 @@ def load(path: str | Path | None = None) -> Config:
     data: dict = {}
     if c and c.is_file():
         data = yaml.safe_load(c.read_text(encoding="utf-8")) or {}
+    a = data.get("analysis")
+    if isinstance(a, dict) and a.get("bpm_range") == [70, 180]:      # the old default, copied into every config.yaml
+        del a["bpm_range"]
     return Config(_merge(DEFAULTS, data))

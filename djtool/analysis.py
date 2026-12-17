@@ -14,7 +14,8 @@ from . import dbtags, edits, energy, loudness, metadata
 from . import keys as K
 from .models import Analysis, KeyRegion, Section
 from .probe import probe, to_wav
-from .tempo import attacks, bar_lines, build_grid
+from .tempo import bar_lines, build_grid
+from .tempo_search import onsets
 from .verify import quality
 from .util import Cancelled, check_cancelled, file_id, log, progress, read_json, write_json
 
@@ -168,7 +169,7 @@ def analyze(path: Path, cfg, identity: dict | None = None, artist: str = "", tit
     # the slow steps run side by side; Essentia stays on one thread
     side = ThreadPoolExecutor(3)
     try:
-        wav = to_wav(path, work / "track.wav", sr=44100, cfg=cfg)
+        wav = to_wav(path, work / "track.wav", sr=44100, cfg=cfg, half=True)
 
         loud = side.submit(loudness.measure, path, cfg)
         real = side.submit(quality, path, info, cfg)
@@ -182,8 +183,7 @@ def analyze(path: Path, cfg, identity: dict | None = None, artist: str = "", tit
         if not allin.get("beats"):
             if B.has_beat_this():
                 progress("beats")
-                beats, downbeats = B.beats_beat_this(wav, cfg)
-                allin.update(beats=beats, downbeats=downbeats, beats_by="beat_this")
+                allin.update(B.beats_beat_this(wav, cfg), beats_by="beat_this")
             else:
                 allin = B.sections.find(wav, cfg, want, "allin1")
         if not allin.get("beats"):
@@ -192,8 +192,8 @@ def analyze(path: Path, cfg, identity: dict | None = None, artist: str = "", tit
         beats, downbeats = allin["beats"], allin["downbeats"]
         res.backends["beats"] = allin["beats_by"]
 
-        markers, summ = build_grid(beats, downbeats, a["bpm_range"], a["tempo_tolerance"], a["round_bpm"],
-                                   attack=attacks(audio, 44100))
+        markers, summ = build_grid(beats, downbeats, a["bpm_range"], a["round_bpm"],
+                                   hits=onsets(audio * 1.414, 44100), frames=allin.get("frames"))
         res.grid, res.beats = markers, [round(b, 4) for b in summ.get("beats", beats)]
         res.downbeats = [round(float(d), 4) for d in (bar_lines(markers, info.duration) if markers else downbeats)]
         res.bpm, res.bpm_min, res.bpm_max = summ["bpm"], summ["bpm_min"], summ["bpm_max"]
@@ -312,11 +312,11 @@ def analyze(path: Path, cfg, identity: dict | None = None, artist: str = "", tit
 
 
 def read_mono(wav: Path) -> np.ndarray:
-    """16-bit WAV (from ffmpeg) -> mono float32."""
+    """The half-volume WAV of an analysis -> mono float32 at full volume."""
     import wave
     with wave.open(str(wav), "rb") as w:
         ch, n = w.getnchannels(), w.getnframes()
-        data = np.frombuffer(w.readframes(n), dtype=np.int16).astype(np.float32) / 32768.0
+        data = np.frombuffer(w.readframes(n), dtype=np.int16).astype(np.float32) / 16384.0
     return data.reshape(-1, ch).mean(axis=1) if ch > 1 else data
 
 
