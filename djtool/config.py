@@ -19,7 +19,8 @@ DEFAULTS: dict = {
         "password": "",
         "sockseek_path": "",                 # leave empty to use the one setup installed
         "preferred_formats": ["flac", "wav", "aiff", "mp3"],
-        "min_bitrate": 320,                  # for lossy files
+        "lossless_only": True,               # never take an MP3, not even as a last resort
+        "min_bitrate": 320,                  # for lossy files, when lossless_only is off
         "length_tolerance": 3,               # seconds
         "max_candidates": 8,                 # how many results to try before giving up
         "search_timeout": 30,

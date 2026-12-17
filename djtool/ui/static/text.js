@@ -5,6 +5,7 @@ export const TEXT = {
   add_files: 'Add files',
   add_folder: 'Add folder',
   settings: 'Settings',
+  setup: 'Setup',
   details: 'Details',
   library: 'Library',
   activity: 'Activity',
@@ -35,15 +36,15 @@ export const TEXT = {
   bpm_of: s => `${s} BPM`,
   next_drop: 'Next drop', no_drops: 'No drops',
   stages: {
-    link: 'Reading the link', search: 'Searching Soulseek', download: 'Downloading', verify: 'Checking the file',
+    link: 'Reading the link', search: 'Searching for a lossless copy', download: 'Downloading', verify: 'Checking the file',
     sections: 'Finding sections', beats: 'Finding the beat', key: 'Finding the key', genre: 'Genre and mood',
-    loudness: 'Measuring volume', metadata: 'Cleaning up tags', export: 'Writing for your DJ software', cover: 'Looking for the cover', models: 'Downloading models',
+    loudness: 'Measuring volume', metadata: 'Cleaning up tags', export: 'Writing for your DJ software', cover: 'Looking for the cover', lookup: 'Looking up song info', models: 'Downloading models',
   },
   preparing: 'Opening the file',
   states: { queued: 'Waiting', running: 'Working', done: 'Done', failed: 'Failed', cancelled: 'Stopped' },
   file_of: (i, n) => `${i.toLocaleString()} of ${n.toLocaleString()}`,
-  stop: 'Stop', stopping: 'Stopping', open: 'Open', show_log: 'Show log', hide_log: 'Hide log',
-  need_login: 'Fill in your Soulseek login and music folder first.',
+  buy: shop => `Buy on ${shop}`, stop: 'Stop', stopping: 'Stopping', open: 'Open', show_log: 'Show log', hide_log: 'Hide log',
+  need_login: 'Choose your music folder first.',
   queued: n => n === 1 ? 'Added to the queue.' : `${n} tracks added to the queue.`,
   saved: 'Settings saved.', save: 'Save settings',
   lost: 'The app stopped running. Close this window and open DJ Track Tool again.',
@@ -72,11 +73,19 @@ export const TEXT = {
     fields: { title: 'Title', artist: 'Artist', genres: 'Genre', album: 'Album', year: 'Year', label: 'Label', remixer: 'Remixer' }, genres_sub: 'Commas between genres',
   },
 
+  // song info from iTunes, Deezer and MusicBrainz
+  look: {
+    button: 'Look up info', many: n => `Look up info for ${n.toLocaleString()} songs`, title: 'Look up song info', busy: 'Looking in iTunes, Deezer and MusicBrainz.',
+    from: list => `Found on ${list.join(', ')}. Tick what you want to change.`, none: ['Not found', 'Check the artist and title, then search again.'],
+    same: 'already the same', was: v => `now: ${v}`, empty: 'now empty', again: 'Search again', save: 'Save ticked', nothing: 'Nothing is ticked.', cover: 'Cover', add_cover: 'Add this cover',
+  },
+
   // the panel on the right
   p: {
-    tempo: 'Tempo', song: 'Song', one: 'BPM, one tempo', most: 'most common BPM', others: 'Others', others_hint: 'All BPMs with less than 5% of the song',
+    tabs: { beat: 'BPM and sections', song: 'Song', file: 'File' },
+    tempo: 'Tempo', tags: 'Tags', sound: 'Sound', one: 'BPM, one tempo', most: 'most common BPM', others: 'Others', others_hint: 'All BPMs with less than 5% of the song',
     change: 'Double-click to change', none: 'Not set', go: bpm => `Go to the first part with ${bpm} BPM`,
-    first_beat: 'First beat', changes: n => `Where the ${n} parts start`, unsure: 'Not sure about this one, check the beat lines by ear.',
+    first_beat: 'First beat', parts: 'Where the beat changes', moved: 'same BPM, new offset', unsure: 'Not sure about this one, check the beat lines by ear.',
   },
 
   // details
@@ -89,12 +98,25 @@ export const TEXT = {
     check: { decode: 'File is intact', duration: 'Length', acoustid: 'Fingerprint', reference: "Matches the link's audio", spectrum: 'Real quality', identity: 'Right song' },
   },
 
+  // logins and keys
+  u: {
+    intro: ['Logins and keys', 'Only the music folder is needed. Everything else is free and makes the app find more. Keys stay on this PC, in config.yaml.'],
+    set: 'Filled in', empty: 'Not filled in', get: 'Get a free key', test: 'Test', testing: 'Testing', signup: 'About Soulseek',
+    folder: ['Music folder', 'Where finished downloads go.'],
+    soulseek: ['Soulseek', 'A sharing network with many lossless files. Many campuses and offices block it. Without it, the app looks on the Internet Archive and SoundCloud and shows where to buy the song.'],
+    discogs: ['Discogs', 'Best for rare and vinyl releases: album, label and year. On their page, press "Generate new token".'],
+    acoustid: ['AcoustID', 'Recognizes a song by its sound, to check that a download is the right one.'],
+    lastfm: ['Last.fm', 'Adds genres and moods that listeners gave.'],
+    online: ['Song info without a key', 'iTunes, Deezer, MusicBrainz and Bandcamp, plus the Internet Archive for lossless files.'],
+    claude: ['Claude', 'Reads unclear YouTube titles. Needs Claude Code: open a terminal, run claude and type /login once.'],
+  },
+
   // settings sheet
   s: {
     choose: 'Choose', filled: 'Saved. Type to replace it.',
     music: ['Music folder', 'Finished downloads go here.'], music_dir: 'Folder',
-    soulseek: ['Soulseek', 'Used to search and download. Stored only on this PC, in config.yaml.'],
-    username: 'Username', password: 'Password', extended: 'Prefer extended mixes', extended_sub: 'Over radio edits',
+    soulseek: ['Downloads', ''],
+    username: 'Username', password: 'Password', extended: 'Prefer extended mixes', extended_sub: 'Over radio edits', lossless: 'Only lossless files', lossless_sub: 'FLAC, WAV or AIFF, never MP3',
     dj: ['DJ software', 'Where beatgrids, cues and keys are written after each analysis.'],
     targets: {
       tags: ['File tags', 'Works everywhere'], serato: ['Serato', 'Saved inside the files'], rekordbox: ['Rekordbox', 'XML file to import'],
@@ -107,9 +129,8 @@ export const TEXT = {
     rename: 'Rename files I add', rename_sub: 'To "Artist - Title". Downloads are always renamed.',
     analysis: ['Analysis', ''], sections: 'Sections', section_kinds: { allin1: 'Verse, chorus, break', phrases: '16-bar blocks' },
     device: 'Runs on', devices: { auto: 'Graphics card if possible', cpu: 'Processor only' },
-    keys: ['Music databases', 'Free keys that improve song checks, genres and cover art. All optional.'],
-    acoustid: 'AcoustID key', lastfm: 'Last.fm key', discogs: 'Discogs token',
     ai: 'Ask Claude about unclear YouTube titles', ai_sub: 'Only when the title can\'t be matched. Needs Claude Code, logged in.',
+    acoustid: 'Key', lastfm: 'Key', discogs: 'Token',
     setup: ["What's installed", 'Anything missing is added by running Setup.bat again.'], get_models: 'Download genre and mood models',
     ready: 'Ready', missing: 'Missing',
     rows: {

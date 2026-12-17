@@ -5,13 +5,22 @@ import shutil
 import tempfile
 from pathlib import Path
 
-from . import soulseek
+from . import lossless, soulseek
 from .analysis import analyze
 from .metadata import split_mix
 from .models import Reference
+from .probe import probe
 from .resolve import download_reference_audio, resolve
 from .util import log, progress, safe_name, to_local_path, write_json
 from .verify import verify
+
+
+class NotLossless(RuntimeError):
+    """No good file anywhere. `shops` are pages where the song can be bought."""
+
+    def __init__(self, why: str, shops: list[dict]):
+        super().__init__(f"No free lossless copy found. {why}".strip())
+        self.shops = shops
 
 
 def _final_path(src: Path, ref: Reference, cfg) -> Path:
@@ -40,16 +49,27 @@ def get(query: str, cfg) -> Path | None:
     try:
         ref_audio = download_reference_audio(ref, work / "ref", cfg) if ref.audio_url else None
         progress("search", f"{ref.artist} - {ref.title}" if ref.artist else ref.title)
-        cands = soulseek.search(ref, cfg)
+        strict = cfg["soulseek"]["lossless_only"]
+        cands, why = lossless.search(ref, cfg), ""
+        if cfg["soulseek"]["username"] and cfg["soulseek"]["password"]:
+            try:
+                found = soulseek.search(ref, cfg)
+                cands += [c for c in found if not strict or c.ext in soulseek.LOSSLESS_EXT]
+                if found and not cands:
+                    why = "Soulseek only has lossy copies of this song."
+            except RuntimeError as e:                    # blocked or offline: the other sources still count
+                why = str(e)
+                log.info("  Soulseek: %s", e)
+        if not cands:
+            raise NotLossless(why, lossless.shops(ref, cfg))
         for c in cands:
             log.info("  candidate %.0f: %s %s", c.score, c.describe(), f"({', '.join(c.reasons)})" if c.reasons else "")
 
         tried = 0
-        attempts = [(c, None) for c in cands] or [(None, None)]
-        for cand, _ in attempts:
+        for cand in cands:
             tried += 1
-            progress("download", cand.describe() if cand else "")
-            f = soulseek.download(cand, cfg, work) if cand else soulseek.download_best_effort(ref, cfg, work)
+            progress("download", cand.describe())
+            f = (lossless if isinstance(cand, lossless.Direct) else soulseek).download(cand, cfg, work)
             if not f:
                 log.info("  download failed, trying next")
                 continue
@@ -58,6 +78,9 @@ def get(query: str, cfg) -> Path | None:
             allow_ext = bool(cfg["soulseek"].get("prefer_extended")) and (
                 "extended" in f.name.lower() or "club" in f.name.lower() or "original mix" in f.name.lower())
             rep = verify(f, ref, cfg, ref_audio, allow_extended=allow_ext)
+            if strict and not probe(f, cfg).lossless:
+                log.info("  rejected: not a lossless file")
+                continue
             if not rep.ok:
                 log.info("  rejected - trying the next result")
                 continue
@@ -66,7 +89,7 @@ def get(query: str, cfg) -> Path | None:
             shutil.move(str(f), dst)
             ident = {"source": ref.source_url or ref.query, "isrc": ref.isrc, "cover_url": ref.cover_url,
                      "mix": mix,
-                     "soulseek_user": cand.username if cand else "",
+                     "soulseek_user": cand.username,
                      "verify": rep.to_dict(), "confirmed": rep.confirmed}
             if rep.acoustid:
                 ident["recording_id"] = rep.acoustid.get("recording_id", "")
@@ -75,7 +98,7 @@ def get(query: str, cfg) -> Path | None:
             analyze(dst, cfg, identity=ident, artist=ref.artist, title=ref.title, force=True)
             return dst
         log.error("No result passed the checks after %d tries: %s", tried, query)
-        return None
+        raise NotLossless("None of the copies passed the checks, the log says why.", lossless.shops(ref, cfg))
     finally:
         if not cfg["verify"].get("keep_reference_audio"):
             shutil.rmtree(work, ignore_errors=True)

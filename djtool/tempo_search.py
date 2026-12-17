@@ -23,6 +23,8 @@ LINE_COST = 0.42                  # what a grid line must at least bring in to b
 CHANGE = 4.0                      # price of changing to another grid while searching
 CHANGE_LAST = 10.0                # and in the final choice
 NEED, NEED_TRIPLET = 16.0, 36.0   # how much better a different tempo must fit; 3:2 and 4:3 are easily imagined
+NEED_SHIFT = 30.0                 # the same for a new offset with the same tempo, unless one of these two moved:
+MOVED_HALF, MOVED_BAR = 0.4, 0.3  # the beat by half a beat, or the first beat of the bar (0..1, see _moved)
 MAX_GRIDS = 700
 
 
@@ -340,6 +342,48 @@ def _settle(grids, table, runs):
     return runs
 
 
+def _counted(grid, a: float, b: float, beat: np.ndarray, down: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """What the tracker says on the 8 half beats of a bar: is it a beat, is it the first one?"""
+    t, p = grid[0], grid[1] / 2
+    k = np.arange(int(np.ceil((a - t) / p)), int(np.floor((b - t) / p)) + 1)
+    at = np.round((t + k * p) * 50).astype(int)
+    out = []
+    for x in (beat, down):
+        v = np.max([x[np.clip(at + d, 0, len(x) - 1)] for d in (-1, 0, 1, 2)], axis=0)
+        out.append(np.array([v[k % 8 == j].mean() if (k % 8 == j).any() else 0.0 for j in range(8)]))
+    return out[0], out[1]
+
+
+def _moved(grid, a: float, at: float, b: float, beat: np.ndarray, down: np.ndarray, reach: float = 16.0) -> tuple[float, float]:
+    """How clearly the beat moves by half a beat at a time, and how clearly the first beat of the bar moves (0..1)."""
+    (b1, d1), (b2, d2) = (_counted(grid, x, y, beat, down) for x, y in ((max(a, at - reach), at - 0.5), (at + 0.5, min(b, at + reach))))
+    s1, s2 = b1[::2].mean() - b1[1::2].mean(), b2[::2].mean() - b2[1::2].mean()
+    i, j = int(np.argmax(d1)), int(np.argmax(d2))
+    return (min(abs(s1), abs(s2)) if s1 * s2 < 0 else 0.0), float(min(d1[i] - d1[j], d2[j] - d2[i]))
+
+
+def _same_offset(grids, table, runs, beat, down):
+    """Parts with the same tempo become one grid, unless the beats or the first beat of the bar clearly moved."""
+    runs = [list(r) for r in runs]
+    while len(runs) > 1:
+        best = None
+        for i, ((k, x, e), (l, s, y)) in enumerate(zip(runs[:-1], runs[1:])):
+            if apart(grids[k][1], grids[l][1]) > 0.006:
+                continue
+            near = np.flatnonzero([apart(g[1], grids[k][1]) <= 0.006 for g in grids])
+            total = table[near, x:y].sum(1)
+            lost = float(table[k, x:e].sum() + table[l, s:y].sum() - total.max())
+            half, bar = _moved(grids[int(near[int(np.argmax(total))])], x * CELL, s * CELL, y * CELL, beat, down)
+            if half >= MOVED_HALF or bar >= MOVED_BAR:
+                continue
+            if best is None or lost < best[0]:
+                best = lost, i, [int(near[int(np.argmax(total))]), x, y]
+        if best is None or best[0] >= NEED_SHIFT:
+            break
+        runs[best[1]:best[1] + 2] = [best[2]]
+    return runs
+
+
 def stretches(hits: np.ndarray, beat_frames: np.ndarray, down_frames: np.ndarray, beats) -> list[Stretch]:
     """The steady parts of a song in order, without gaps. `hits` per millisecond, the tracker's frames at 50 per second."""
     said = 1 / (1 + np.exp(-np.maximum(beat_frames, down_frames).astype(float)))
@@ -370,4 +414,5 @@ def stretches(hits: np.ndarray, beat_frames: np.ndarray, down_frames: np.ndarray
         if turn and value < before + 0.5:
             break
     end = n / 1000
-    return [Stretch(x * CELL, min(y * CELL, end), float(grids[k][0]), float(grids[k][1])) for k, x, y in _settle(grids, table, runs)]
+    return [Stretch(x * CELL, min(y * CELL, end), float(grids[k][0]), float(grids[k][1])) for k, x, y in _same_offset(
+        grids, table, _settle(grids, table, runs), *(1 / (1 + np.exp(-np.asarray(x, dtype=float))) for x in (beat_frames, down_frames)))]

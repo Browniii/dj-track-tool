@@ -67,7 +67,7 @@ def build(existing: dict, ref_artist: str, ref_title: str, db: dict, path: Path,
     """Pick the best value for each field. `existing` = current tags (lowercase keys).
     For fresh downloads (trust_db) MusicBrainz/link values win over whatever tags
     the uploader left; for your own files, existing tags are kept and only gaps filled."""
-    mb, dc = db.get("musicbrainz", {}), db.get("discogs", {})
+    mb, dc, on = db.get("musicbrainz", {}), db.get("discogs", {}), db.get("online", {})
     rel = mb.get("release", {})
     fa, ft = from_filename(path)
 
@@ -86,17 +86,18 @@ def build(existing: dict, ref_artist: str, ref_title: str, db: dict, path: Path,
     if not mix:                                   # the actual file name often says which version it is
         _, mix, remixer = split_mix(ft)
     title = f"{base} ({mix})" if mix else base
-    date = first(rel.get("date"), str(dc.get("year") or ""), existing.get("date"), existing.get("year"))
+    own = {} if trust_db else existing            # your own files keep what they have, only gaps are filled
+    date = first(own.get("date"), own.get("year"), on.get("date"), rel.get("date"), str(dc.get("year") or ""), existing.get("date"), existing.get("year"))
     out = {
         "artist": tidy(artist), "title": title, "mix": mix,
         "remixer": first(remixer, existing.get("remixer"), existing.get("mixartist")),
-        "album": first(existing.get("album") if not trust_db else "", rel.get("title"), dc.get("title"),
+        "album": first(own.get("album"), on.get("album"), rel.get("title"), dc.get("title"),
                        existing.get("album")),
         "date": date[:10], "year": date[:4],
-        "label": first(rel.get("label"), dc.get("label"), existing.get("label"),
+        "label": first(own.get("label"), own.get("publisher"), own.get("organization"), on.get("label"), rel.get("label"), dc.get("label"), existing.get("label"),
                        existing.get("publisher"), existing.get("organization")),
-        "catalog": first(rel.get("catno"), dc.get("catno"), existing.get("catalognumber")),
-        "isrc": first(existing.get("isrc"), (mb.get("isrcs") or [""])[0]),
+        "catalog": first(own.get("catalognumber"), rel.get("catno"), dc.get("catno"), existing.get("catalognumber")),
+        "isrc": first(existing.get("isrc"), on.get("isrc"), (mb.get("isrcs") or [""])[0]),
     }
     return {k: v.strip() if isinstance(v, str) else v for k, v in out.items()}
 

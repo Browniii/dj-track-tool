@@ -167,10 +167,11 @@ def analyze(path: Path, cfg, identity: dict | None = None, artist: str = "", tit
                    identity=dict(identity or {}))
     work = Path(tempfile.mkdtemp(prefix="djtool-"))
     # the slow steps run side by side; Essentia stays on one thread
-    side = ThreadPoolExecutor(3)
+    side = ThreadPoolExecutor(4)
     try:
         wav = to_wav(path, work / "track.wav", sr=44100, cfg=cfg, half=True)
 
+        known = side.submit(dbtags.collect, cfg, res.artist, res.title, res.identity.get("recording_id", ""), res.identity.get("isrc", ""), info.duration)
         loud = side.submit(loudness.measure, path, cfg)
         real = side.submit(quality, path, info, cfg)
         essentia = B.has_essentia()
@@ -263,6 +264,13 @@ def analyze(path: Path, cfg, identity: dict | None = None, artist: str = "", tit
                 log.warning("  quality: only %s%% of the sound is there, probably a fake lossless file", res.quality["score"])
         except Exception as ex:  # noqa: BLE001
             log.warning("  quality check failed: %s", ex)
+        progress("metadata")
+        try:
+            res.db_tags = _result(known)
+        except Cancelled:
+            raise
+        except Exception as ex:  # noqa: BLE001
+            log.warning("  database lookup failed: %s", ex)
     except Cancelled:
         B.sections.close()                               # don't wait minutes for a step nobody needs anymore
         raise
@@ -274,14 +282,7 @@ def analyze(path: Path, cfg, identity: dict | None = None, artist: str = "", tit
                                                             cfg["energy"])
     log.info("  energy: %s", res.energy_level)
 
-    # database tags
-    progress("metadata")
     ident = res.identity
-    try:
-        res.db_tags = dbtags.collect(cfg, res.artist, res.title,
-                                     ident.get("recording_id", ""), ident.get("isrc", ""))
-    except Exception as e:  # noqa: BLE001
-        log.warning("  database lookup failed: %s", e)
     mb = res.db_tags.get("musicbrainz", {})
     res.artist = res.artist or mb.get("artist", "")
     res.title = res.title or mb.get("title", "")

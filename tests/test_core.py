@@ -88,14 +88,14 @@ def test_drifting_tempo_gets_bar_markers():
     assert s["bpm_min"] < 120 and s["bpm_max"] > 124
 
 
-def test_double_time_part_is_its_own_bpm():
-    """Half a song counted at 130, half at 260: the beats stay in place, the BPM changes."""
+def test_half_and_double_are_one_bpm():
+    """Half a song counted at 130, half at 260: that is one tempo."""
     beats, db = make_beats([(130, 100), (260, 160), (130, 100)], jitter=0)
     grid, s = build_grid(beats, db)
     part = shares(grid, beats[-1])
-    assert s["variable"] and sorted(round(b) for b, x in part if x > 0.05) == [130, 260]
+    assert not s["variable"] and [round(b) for b, x in part] == [130]
     lines = beat_lines(grid, beats[-1])
-    assert np.mean(np.abs(lines[:, None] - beats[None]).min(0) < 0.02) > 0.97
+    assert np.mean(np.abs(lines[:, None] - beats[None]).min(1) < 0.02) > 0.97
 
 
 def test_drift_around_the_edge_of_the_range():

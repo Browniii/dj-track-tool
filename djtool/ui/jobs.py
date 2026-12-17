@@ -15,7 +15,7 @@ from . import library
 
 ANALYZE = ["sections", "beats", "key", "genre", "loudness", "metadata", "export"]
 STAGES = {"get": ["link", "search", "download", "verify", *ANALYZE], "analyze": ANALYZE,
-          "check": ["link", "verify"], "restore": ["export"], "cover": ["cover"], "export": ["export"], "library": ["export"], "models": ["models"]}
+          "check": ["link", "verify"], "restore": ["export"], "cover": ["cover"], "lookup": ["lookup", "export"], "export": ["export"], "library": ["export"], "models": ["models"]}
 SAVED = ("analyze", "get", "library")           # kinds that go on after the app was closed
 KEEP = 40                     # finished jobs to remember
 MAX_LINES = 400
@@ -32,12 +32,13 @@ class Job:
         self.lines: list[str] = []
         self.tracks: list[str] = []              # ids of tracks this job produced
         self.checks: list[dict] = []
+        self.links: list[dict] = []              # shops, when a song can only be bought
         self.created, self.started, self.finished = time.time(), 0.0, 0.0
         self.cancel = threading.Event()
 
     def to_dict(self) -> dict:
         d = {k: getattr(self, k) for k in ("id", "kind", "title", "state", "stage", "detail", "error", "note",
-                                           "file", "eta", "index", "total", "checks", "created", "started", "finished")}
+                                           "file", "eta", "index", "total", "checks", "links", "created", "started", "finished")}
         d["stages"] = STAGES[self.kind]
         d["tracks"] = self.tracks if len(self.tracks) == 1 else []      # thousands of ids would be sent on every step
         d["last_line"] = self.lines[-1] if self.lines else ""
@@ -147,7 +148,7 @@ class Runner:
 
     def working_on(self, path: str) -> bool:
         return self.current is not None and path in (self.current.path, *(
-            self.current.args.get("paths", []) if self.current.kind in ("cover", "restore", "check") else []))
+            self.current.args.get("paths", []) if self.current.kind in ("cover", "lookup", "restore", "check") else []))
 
     def cancel(self, jid: int) -> bool:
         job = self.jobs.get(jid)
@@ -247,8 +248,12 @@ class Runner:
 
     def _do_get(self, job: Job, cfg) -> None:
         from ..analysis import load_stored
-        from ..pipeline import get
-        path = get(job.args["query"], cfg)
+        from ..pipeline import NotLossless, get
+        try:
+            path = get(job.args["query"], cfg)
+        except NotLossless as e:
+            job.error, job.links = f"{e} You can buy it at the shops in Activity.", e.shops
+            return
         a = load_stored(cfg, path) if path else None
         if not a:
             job.error = "No copy passed the checks. Open the log to see why each one was rejected."
@@ -333,6 +338,44 @@ class Runner:
                 job.error = "No cover found for this artist and title. Check that both are spelled right."
             library.thumb_path(cfg, file_id(p)).unlink(missing_ok=True)
             self.publish({"type": "cover", "id": file_id(p)})
+
+    def _do_lookup(self, job: Job, cfg) -> None:
+        """Fill in what's missing from the music databases. What a song already has stays."""
+        from .. import artwork, edits, online, originals
+        paths, changed, unknown = job.args["paths"], 0, []
+        job.total, begin = len(paths), time.monotonic()
+        for i, p in enumerate(map(Path, paths), 1):
+            check_cancelled()
+            job.index, job.file = i, p.name
+            job.eta = int((time.monotonic() - begin) / (i - 1) * (len(paths) - i + 1)) if i > 1 else 0
+            self._changed(job)
+            progress("lookup")
+            a = library.load(cfg, file_id(p))
+            found = online.find(cfg, a.artist, a.title, a.duration) if a and p.exists() else {}
+            if not found:
+                unknown.append(p.name)
+                continue
+            a.db_tags["online"] = found
+            values = edits.missing(a, found)
+            with self.files:
+                a = library.load(cfg, file_id(p)) or a          # it may have been edited during the lookup
+                a.db_tags["online"] = found
+                values = {k: v for k, v in values.items() if k in edits.missing(a, found)}
+                if values:
+                    edits.apply(a, values, cfg)
+                art = not artwork.has_art(p) and artwork.fetch(a, cfg)
+                if art:
+                    originals.keep(p, cfg)
+                    artwork.put(p, art[0], art[1])
+                row = library.keep(cfg, a)
+            changed += bool(values or art)
+            self.publish({"type": "track", "track": row})
+            if art:
+                library.thumb_path(cfg, file_id(p)).unlink(missing_ok=True)
+                self.publish({"type": "cover", "id": file_id(p)})
+            if values:
+                self._unwritten.append(str(p))
+        job.note = f"Info added to {changed:,} of {len(paths):,} songs." + (f" {len(unknown):,} not found: {', '.join(unknown[:3])}" if unknown else "")
 
     def _do_restore(self, job: Job, cfg) -> None:
         from .. import edits, originals

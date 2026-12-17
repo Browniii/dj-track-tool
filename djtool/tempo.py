@@ -1,7 +1,7 @@
 """Turn the steady stretches of a song (tempo_search.py) into a DJ beatgrid.
 
 DJ software wants a few grid markers, each with a BPM that stays the same until the next one. This module
-  1. picks how the beats are counted (87 or 174 BPM), and where the drums count twice as fast,
+  1. picks how the beats are counted (87 or 174 BPM), and when the song is really twice as fast,
   2. rounds 127.98 -> 128.00 when the rounded grid still fits,
   3. finds the first beat of the bars,
   4. joins the stretches so that every marker is a whole number of beats after the one before.
@@ -114,31 +114,21 @@ def _pieces(parts: list[Stretch], beats: np.ndarray, down: np.ndarray, bpm_range
 
 
 def _with_double(pieces, spans):
-    """Use where the tracker counts double. Up to 125 BPM it means that the tempo is really twice as high (measured:
-    105 was 210 in nearly every song). Above that the song itself changes, like 130 to 260 and back."""
-    marks = []
-    for m, line in pieces:
-        marks.append(np.zeros(len(line), bool))
-        for a, b in spans if m.bpm <= 165 else ():
-            marks[-1] |= (line >= a) & (line < b)
+    """Up to 125 BPM, a tracker that counts double somewhere means that the tempo is really twice as high (measured: 105 was
+    210 in nearly every song). Above that the drums only play differently: 130 and 260 are the same tempo, shown as 130."""
+    slow = [(m, line) for m, line in pieces if m.bpm < 126]
+    if not slow:
+        return pieces
+    twice = np.concatenate([np.any([(line >= a) & (line < b) for a, b in spans] or [np.zeros(len(line), bool)], axis=0) for _, line in slow])
+    if twice.mean() < 0.06:
+        return pieces
     out = []
     for m, line in pieces:
-        same = np.concatenate([w for (o, _), w in zip(pieces, marks) if apart(o.bpm, m.bpm) <= 0.006 or max(o.bpm, m.bpm) < 126])
-        part = float(same.mean())
-        twice = next(w for (o, _), w in zip(pieces, marks) if o is m)
-        if m.bpm < 126 and part >= 0.06:
-            twice = np.ones(len(line), bool)
-        elif m.bpm < 126 or not 0.06 <= part <= 0.94:
-            twice = np.zeros(len(line), bool)
-        pos = (m.bar_beat - 1 + np.arange(len(line))) % m.meter
-        cuts = [0] + [k for k in range(1, len(line)) if twice[k] != twice[k - 1]] + [len(line)]
-        cuts = [c for i, c in enumerate(cuts) if i in (0, len(cuts) - 1) or c >= 2 and len(line) - c >= 2]
-        for a, b in zip(cuts[:-1], cuts[1:]):
-            on, p = bool(twice[(a + b) // 2]), 60 / m.bpm
-            part = line[a:b] if not on else line[a] + np.arange(2 * (b - a)) * p / 2
-            place = int(pos[a]) if not on else int(2 * pos[a]) % m.meter
-            out.append((GridMarker(time=round(float(line[a]), 4), bpm=round(m.bpm * (1 + on), 3), beat_index=0,
-                                   bar_beat=place + 1, meter=m.meter), part))
+        if m.bpm < 126:
+            p = 60 / m.bpm
+            line = line[0] + np.arange(2 * len(line)) * p / 2
+            m = GridMarker(time=m.time, bpm=round(m.bpm * 2, 3), beat_index=0, bar_beat=2 * (m.bar_beat - 1) % m.meter + 1, meter=m.meter)
+        out.append((m, line))
     return out
 
 
@@ -184,13 +174,14 @@ def _fits(line: np.ndarray, beats: np.ndarray) -> float:
 
 
 def shares(markers: list[GridMarker], duration: float) -> list[tuple[float, float]]:
-    """Every tempo and its part of the song (0..1), most of it first. Tempos that show as the same BPM are one."""
+    """Every tempo and its part of the song (0..1), most of it first. Tempos that show as the same BPM are one, and so are
+    half and double."""
     found: list[list[float]] = []                        # bpm, seconds, the longest single stretch
     for k, m in enumerate(markers):
         start = m.time if k else 0.0
         long = max(0.0, (markers[k + 1].time if k + 1 < len(markers) else max(duration, m.time)) - start)
         bpm = effective_bpm(markers, k)
-        same = next((f for f in found if abs(f[0] - bpm) < max(0.5, bpm * 0.006)), None)
+        same = next((f for f in found if apart(60 / f[0], 60 / bpm) < max(0.5 / bpm, 0.006)), None)
         if same:
             same[1] += long
             if long > same[2]:

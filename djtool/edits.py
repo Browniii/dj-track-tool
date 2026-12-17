@@ -101,6 +101,13 @@ def again(a: Analysis, edits: dict) -> None:
                 pass
 
 
+def missing(a: Analysis, found: dict) -> dict:
+    """What a lookup found for fields that are still empty."""
+    have = {"artist": a.artist, "album": a.meta.get("album"), "year": a.meta.get("date") or a.meta.get("year"), "label": a.meta.get("label"), "genres": a.genres}
+    new = {**found, "year": found.get("date") or found.get("year"), "genres": found.get("genre")}
+    return clean({k: str(new[k])[:500] for k, v in have.items() if not v and new.get(k)})
+
+
 def undo(a: Analysis) -> bool:
     had = bool(a.edits)
     for name, e in a.edits.items():

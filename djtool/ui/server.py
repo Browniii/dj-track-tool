@@ -29,7 +29,7 @@ from .jobs import Runner
 STATIC = Path(__file__).resolve().parent / "static"
 BROWSER_PLAYS = {".mp3", ".flac", ".wav", ".ogg", ".opus", ".m4a", ".mp4", ".aac"}
 IDLE_EXIT = 45                 # seconds without a window before the server stops by itself
-CSP = ("default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; "
+CSP = ("default-src 'self'; img-src 'self' data: blob: https://*.mzstatic.com https://*.dzcdn.net https://*.bcbits.com https://*.sndcdn.com; style-src 'self' 'unsafe-inline'; "
        "media-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
 
 
@@ -108,7 +108,7 @@ class App:
         rows = library.tracks(cfg)
         threading.Thread(target=self._check_files, daemon=True).start()
         return {"version": __version__, "notation": cfg["tags"]["key_notation"],
-                "can_get": bool(cfg["soulseek"]["username"] and cfg["soulseek"]["password"] and cfg["music_dir"]),
+                "can_get": bool(cfg["music_dir"]),
                 "jobs": [j.to_dict() for j in self.runner.jobs.values()], "tracks": rows, "keys": library.KEYS,
                 "waveform_rate": waveform.RATE}
 
@@ -266,7 +266,7 @@ class App:
             paths, title = self._chosen(body)
             return {"jobs": [self.runner.add("check", title, {"paths": paths,
                                                                 "link": str(body.get("link", "")).strip()}).id]}
-        if kind in ("cover", "restore"):
+        if kind in ("cover", "lookup", "restore"):
             paths, title = self._chosen(body)
             return {"jobs": [self.runner.add(kind, title, {"paths": paths}).id]}
         if kind == "export":
@@ -476,8 +476,20 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError as e:
                 raise HttpError(400, str(e)) from None
             return self._json(settings.read(app.config_path))
+        if path == "/api/test":
+            from . import connections
+            try:
+                return self._json(connections.test(app.cfg, str(body.get("service")), body.get("values") if isinstance(body.get("values"), dict) else {}))
+            except ValueError as e:
+                raise HttpError(400, str(e)) from None
         if path == "/api/pick":
             return self._json({"paths": desktop.pick("folder" if body.get("kind") == "folder" else "files")})
+        m = re.match(r"^/api/track/([0-9a-f]{16})/lookup$", path)
+        if m:
+            from .. import artwork, online
+            a = app.track(m.group(1))
+            found = online.find(app.cfg, str(body.get("artist") or a.artist)[:300], str(body.get("title") or a.title)[:300], a.duration)
+            return self._json({"found": found, "cover": artwork.has_art(Path(a.path))})
         m = re.match(r"^/api/track/([0-9a-f]{16})/reveal$", path)
         if m:
             desktop.reveal(app.track(m.group(1)).path)

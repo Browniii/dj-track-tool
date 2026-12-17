@@ -104,8 +104,12 @@ def discogs(cfg, artist: str, title: str) -> dict:
             "title": (res[0].get("title", "").split(" - ", 1)[-1]) if res else ""}
 
 
-def collect(cfg, artist: str, title: str, recording_id: str = "", isrc: str = "") -> dict:
+def collect(cfg, artist: str, title: str, recording_id: str = "", isrc: str = "", duration: float = 0.0) -> dict:
+    from . import online
     out: dict = {}
+    if found := online.find(cfg, artist, title, duration):
+        out["online"] = found
+        recording_id, isrc = recording_id or found.get("recording_id", ""), isrc or found.get("isrc", "")
     mb = musicbrainz(cfg, recording_id, isrc)
     if mb:
         out["musicbrainz"] = mb

@@ -41,6 +41,8 @@ def candidates(a: Analysis, ua: str) -> list[tuple[str, str]]:
     out: list[tuple[str, str]] = []
     if a.identity.get("cover_url"):
         out.append(("link", a.identity["cover_url"]))
+    if a.db_tags.get("online", {}).get("cover"):
+        out.append(("online", a.db_tags["online"]["cover"]))
     for rid in a.db_tags.get("musicbrainz", {}).get("releases", [])[:3]:
         out.append(("coverartarchive", f"https://coverartarchive.org/release/{rid}/front-1200"))
     plain = PLAIN_MIX.sub("", a.title).strip()               # shops often leave out "(Extended Mix)"

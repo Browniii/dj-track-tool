@@ -66,7 +66,7 @@ class Analysis:
     tempo: dict = field(default_factory=dict)         # one: share of beats one tempo explains, chosen: share the grid explains, sure
     quality: dict = field(default_factory=dict)       # lossless, kbps, score, fake (None = not checked)
     edits: dict = field(default_factory=dict)         # what the user changed in the app, see edits.py
-    version: int = 4
+    version: int = 5
 
     def to_dict(self) -> dict:
         return asdict(self)

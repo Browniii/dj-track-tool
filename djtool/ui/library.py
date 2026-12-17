@@ -14,7 +14,7 @@ from ..tempo import SMALL, effective_bpm, section_bpm, shares
 from ..util import read_json, to_windows_path, write_json
 
 _ID = re.compile(r"^[0-9a-f]{16}$")
-INDEX = 5                                        # raise when _summary changes, old index files are then rebuilt
+INDEX = 6                                        # raise when _summary changes, old index files are then rebuilt
 SAVE_AFTER = 25                                  # changed tracks before the index file is written again
 
 

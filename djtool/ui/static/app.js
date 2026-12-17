@@ -235,7 +235,7 @@ function refresh({ top = false } = {}) {
   const find = ($('filter').value.toLowerCase().match(/"[^"]+"|[^\s"]+/g) || []).map(w => w.replaceAll('"', '')), key = $('key').value, energy = $('energy').value;
   const from = +$('bpm-from').value || 0, to = +$('bpm-to').value || Infinity, mix = S.mixes && (S.mixWith || S.current);
   const { by, up } = S.sort, dir = up ? 1 : -1;
-  S.list = S.tracks.filter(t => tempos(t).some(([b]) => b >= from && b <= to) && (!key || t.key.camelot === key) && (!energy || t.energy === energy)
+  S.list = S.tracks.filter(t => (from === 0 && to === Infinity || tempos(t).some(([b]) => [b, b * 2, b / 2].some(x => x >= from && x <= to))) && (!key || t.key.camelot === key) && (!energy || t.energy === energy)
     && find.every(w => t.text.includes(w)) && (!mix || t.id === mix.id || mixesWith(mix, t)));
   const get = words[by] || number[by];
   S.list.sort(words[by] ? (a, b) => names.compare(get(a), get(b)) * dir : (a, b) => (get(a) - get(b)) * dir);
@@ -256,9 +256,9 @@ function refresh({ top = false } = {}) {
 }
 
 const NO_ART = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7', noArt = new Set(), newCover = new Map();
-const cover = t => `${media(t.id, 'thumb')}&v=${t.added}${newCover.get(t.id) || ''}`;
-function showCover(img, t) {
-  const url = cover(t);
+const cover = (t, size = 'thumb') => `${media(t.id, size)}&v=${t.added}${newCover.get(t.id) || ''}`;
+function showCover(img, t, size) {
+  const url = cover(t, size);
   if (noArt.has(url)) return img.src = NO_ART;
   img.onerror = () => { noArt.add(url); img.onerror = null; img.src = NO_ART; };
   img.src = url;
@@ -267,6 +267,7 @@ function coverChanged(id) {
   newCover.set(id, `-${Date.now()}`);
   for (const n of pool) if (n.track?.id === id) showCover(n.cells[0].firstChild, n.track);
   if (S.current?.id === id) showCover($('cover'), S.byId.get(id) || S.current);
+  if (S.side?.id === id && !$('side').hidden) drawSide(S.side);
 }
 let thumbTimer;
 function drawThumbs() {
@@ -459,6 +460,7 @@ function openMenu(t, x, y, field = 'title') {                           // field
     null,
     [TEXT.d.quality, job({ kind: 'check' })],
     [TEXT.d.redo, job({ kind: 'analyze', force: true })],
+    [n > 1 ? TEXT.look.many(n) : TEXT.look.button, () => lookUp(all)],
     [TEXT.d.cover, job({ kind: 'cover' })],
     [TEXT.d.restore, job({ kind: 'restore' })],
     null,
@@ -551,6 +553,50 @@ const openEdit = guard(async (songs, focus = 'title') => {
   first.focus();
   first.select();
 });
+// One song: show what was found first. Several: only fill the empty fields, as a job.
+const lookUp = guard(async songs => {
+  const L = TEXT.look, F = TEXT.edit.fields;
+  if (songs.length > 1) return void await api('jobs', { kind: 'lookup', tracks: songs.map(t => t.id) });
+  const t = S.current?.id === songs[0].id ? S.current : await api(`track/${songs[0].id}`), ask = {}, ticks = {};
+  const field = f => el('div', { class: 'field' }, el('label', { for: `look-${f}` }, F[f]), ask[f] = el('input', { id: `look-${f}`, spellcheck: 'false', autocomplete: 'off', maxlength: 300, onkeydown: e => { if (e.key === 'Enter') search(); } }));
+  const results = el('section', { class: 'group' });
+  const save = el('button', { class: 'btn primary', disabled: true, onclick: guard(async () => {
+    const values = Object.fromEntries(Object.entries(ticks).filter(([f, x]) => f !== 'cover' && x.box.checked).map(([f, x]) => [f, x.value])), art = ticks.cover?.box.checked;
+    if (!Object.keys(values).length && !art) return toast(L.nothing);
+    save.disabled = true;
+    try {
+      if (Object.keys(values).length) await changeSongs('edit', [t], { values });
+      if (art) await api('jobs', { kind: 'cover', tracks: [t.id] });
+      closeSheet();
+      toast(TEXT.edit.saved(1));
+    } finally { save.disabled = false; }
+  }) }, L.save);
+  let turn = 0;
+  async function search() {
+    const mine = ++turn;
+    save.disabled = true;
+    results.replaceChildren(el('p', {}, L.busy));
+    let found, cover;
+    try { ({ found, cover } = await api(`track/${t.id}/lookup`, { artist: ask.artist.value, title: ask.title.value })); } catch (e) { if (mine === turn) results.replaceChildren(el('p', {}, e.message)); return; }
+    if (mine !== turn) return;
+    for (const f in ticks) delete ticks[f];
+    if (!found.sources) return results.replaceChildren(el('h3', {}, L.none[0]), el('p', {}, L.none[1]));
+    const now = { title: t.title, artist: t.artist, album: t.meta.album, year: String(t.meta.date || t.meta.year || ''), label: t.meta.label, genres: t.genres.join(', ') };
+    const next = { ...found, year: found.date || found.year, genres: found.genre };
+    const line = (f, name, value, was, on, extra) => {
+      const box = el('input', { type: 'checkbox', id: `tick-${f}`, checked: on, disabled: value === was });
+      ticks[f] = { box, value };
+      return el('div', { class: 'field' }, el('label', { for: `tick-${f}` }, `${name}: ${value}`, el('small', {}, value === was ? L.same : was ? L.was(was) : L.empty)), extra, box);
+    };
+    results.replaceChildren(el('p', {}, L.from(found.sources)), ...Object.keys(now).filter(f => next[f]).map(f => line(f, F[f], next[f], now[f] || '', !now[f])),
+      ...(found.cover && !cover ? [line('cover', L.cover, L.add_cover, '', true, el('img', { class: 'found', src: found.cover.replace('1400x1400bb', '200x200bb'), alt: '', referrerpolicy: 'no-referrer' }))] : []));
+    save.disabled = false;
+  }
+  openSheet('lookup', L.title, [el('section', { class: 'group' }, field('artist'), field('title')), results], [save, el('button', { class: 'btn', onclick: search }, L.again), el('button', { class: 'btn', onclick: closeSheet }, TEXT.menu.cancel)]);
+  ask.artist.value = t.artist;
+  ask.title.value = t.title;
+  search();
+});
 const FIELD_OF = { 'c-artist': 'artist', 'c-genre': 'genres' };
 addEventListener('contextmenu', e => {
   if (e.target.matches('input:not([type=range])')) return;              // text fields keep the normal menu with Paste
@@ -624,7 +670,7 @@ $('app').addEventListener('click', e => { if (e.detail) e.target.closest('button
 const query = $('query');
 const find = guard(async text => {
   if (!text.trim()) return query.focus();
-  if (!S.canGet) { await openSettings(); return toast(TEXT.need_login); }
+  if (!S.canGet) { await openSetup(); return toast(TEXT.need_login); }
   const { jobs } = await api('jobs', { kind: 'get', query: text });
   query.value = '';
   toast(TEXT.queued(jobs.length));
@@ -672,6 +718,7 @@ const drawJobs = idle(() => {
       j.finished > 0 && j.tracks.length === 1 && el('button', { class: 'btn small', onclick: () => select(j.tracks[0]) }, TEXT.open),
       j.started > 0 && el('button', { class: 'btn small', onclick: guard(() => toggleLog(j.id)) }, S.openLogs.has(j.id) ? TEXT.hide_log : TEXT.show_log)),
     ...j.checks.map(c => el('p', {}, `${TEXT.d.check[c.name] || c.name}: ${c.detail}`)),
+    j.links?.length > 0 && el('div', { class: 'acts' }, ...j.links.map(l => el('a', { class: 'btn small', href: l.url, target: '_blank', rel: 'noopener noreferrer' }, TEXT.buy(l.name)))),
     S.openLogs.has(j.id) && el('pre', { class: 'log', 'data-log': j.id }, S.logs.get(j.id).join('\n')))));
   if (!list.length) $('jobs').append(el('div', { class: 'job' }, TEXT.empty_jobs));
   for (const pre of $('jobs').querySelectorAll('.log')) pre.scrollTop = pre.scrollHeight;
@@ -685,7 +732,7 @@ async function toggleLog(id) {
 function finished(j) {
   if (j.error || j.note) toast(j.error || j.note);
   $('outdated').disabled = false;
-  if (j.kind === 'check') showJobs(true);
+  if (j.kind === 'check' || j.links?.length) showJobs(true);
   if (j.kind === 'get' && j.tracks.length && audio.paused) select(j.tracks[0]);        // never interrupt what's playing
 }
 function listen() {
@@ -773,7 +820,7 @@ const jumpTo = (t, time) => guard(async () => { if (S.current?.id !== t.id) awai
 // The grid as stretches: the single beats that join two of them aren't worth a line
 const stretches = t => t.grid.map((g, i) => ({ ...g, end: t.grid[i + 1]?.time ?? t.duration })).filter((g, i, all) => all.length === 1 || g.end - g.time > 1.2);
 function tempoBlock(t) {
-  const P = TEXT.p, parts = tempoParts(t), many = parts.length > 1, runs = stretches(t), changes = runs.length > 1 && many;
+  const P = TEXT.p, parts = tempoParts(t), many = tempos(t).length > 1, runs = stretches(t);
   const first = bpm => runs.find(g => Math.abs(g.bpm - bpm) < Math.max(0.5, bpm * 0.006))?.time;
   const tempo = t.tempo || {}, unsure = t.tempo_sure === false && el('p', { class: 'note' }, P.unsure);
   return group([P.tempo], el('div', { class: 'tempo' }, many && pie(parts), el('div', {},
@@ -783,34 +830,61 @@ function tempoBlock(t) {
     }, el('i'), bpm ? TEXT.bpm_of(short(bpm)) : P.others, el('b', {}, percent(part))))))),
   unsure,
   t.grid.length > 0 && el('dl', { class: 'list' }, el('div', {}, el('dt', {}, P.first_beat), el('dd', {}, el('button', { class: 'link', onclick: jumpTo(t, t.grid[0].time) }, precise(t.grid[0].time))))),
-  changes && el('details', { class: 'more' }, el('summary', {}, P.changes(runs.length)), ...runs.map(g => el('button', { class: 'line', onclick: jumpTo(t, g.time) }, el('span', {}, precise(g.time)), TEXT.bpm_of(short(g.bpm))))));
+  runs.length > 1 && el('h4', {}, P.parts), ...(runs.length > 1 ? runs : []).map((g, i) => el('button', { class: 'line', onclick: jumpTo(t, g.time) },
+    el('span', {}, precise(g.time)), TEXT.bpm_of(short(g.bpm)), i > 0 && short(g.bpm) === short(runs[i - 1].bpm) && el('small', {}, P.moved))));
 }
 const editable = (t, pairs) => el('dl', { class: 'list' }, ...pairs.map(([name, field, value]) => el('div', {}, el('dt', {}, name),
   el('dd', field ? { 'data-field': field, title: TEXT.p.change, class: value ? '' : 'none' } : {}, value || TEXT.p.none))));
-function drawSide(t) {
-  const D = TEXT.d, F = TEXT.edit.fields, side = $('side'), keep = S.side?.id === t.id ? side.scrollTop : 0, open = S.side?.id === t.id && side.querySelector('details')?.open;
-  const act = body => guard(() => api('jobs', { tracks: [t.id], ...body }));
-  S.side = t;
-  side.replaceChildren(...[
-    el('header', {}, el('div', {}, el('h2', { 'data-field': 'title', title: TEXT.p.change }, t.title),
-      el('p', { 'data-field': 'artist', title: TEXT.p.change }, t.artist || TEXT.unknown_artist)), el('button', { class: 'btn small', onclick: () => showSide(false) }, TEXT.close)),
-    tempoBlock(t),
-    group([TEXT.p.song], editable(t, [
-      [D.key, 'key', t.key_regions.length > 1 ? t.key_regions.map(r => `${keyText(r.key)} ${mmss(r.start)}`).join(', ') : keyText(t.key)],
-      [F.genres, 'genres', t.genres.join(', ')], ...['album', 'year', 'label', 'remixer'].map(f => [F[f], f, t.meta[f] && String(t.meta[f])])]),
-    facts([[TEXT.energy, t.energy], [D.moods, t.moods.join(', ')], [D.loudness, t.lufs != null && `${t.lufs.toFixed(1)} LUFS`],
-      [D.peak, t.loudness.true_peak_db != null && `${t.loudness.true_peak_db.toFixed(1)} dB`],
-      ...['catalog', 'isrc'].map(k => [D.meta[k], t.meta[k] && String(t.meta[k])])])),
-    t.sections.length > 0 && group([D.sections], ...t.sections.map(s => el('button', { class: `line${s.drop ? ' drop' : ''}`, onclick: jumpTo(t, s.start) },
-      el('span', {}, mmss(s.start)), s.label, el('small', {}, `${sectionBpm(s)}  ${keyText(s.key)}`)))),
-    t.checks.length > 0 && group([D.checks],
-      ...t.checks.map(c => status(D.check[c.name] || c.name, { pass: 'ok', fail: 'bad', warn: 'warn' }[c.status] || '', c.detail, true))),
-    group([D.file], facts([[D.format, qualityText(t)], [D.real, t.lossless && (t.fake == null ? D.real_unknown : t.fake ? D.real_fake : D.real_ok)], [D.path, t.path], [D.source, t.source]]),
+const TABS = {                                                            // the first one is open at the start
+  beat: t => [tempoBlock(t),
+    t.sections.length > 0 && group([TEXT.d.sections], ...t.sections.map(s => el('button', { class: `line${s.drop ? ' drop' : ''}`, onclick: jumpTo(t, s.start) },
+      el('span', {}, mmss(s.start)), s.label, el('small', {}, `${TEXT.bpm_of(sectionBpm(s))}  ${keyText(s.key)}`))))],
+  song: t => {
+    const D = TEXT.d, F = TEXT.edit.fields;
+    return [group([TEXT.p.tags], editable(t, [
+      ['title', 'title', t.title], ['artist', 'artist', t.artist], ['genres', 'genres', t.genres.join(', ')],
+      ...['album', 'year', 'label', 'remixer'].map(f => [f, f, t.meta[f] && String(t.meta[f])])].map(([n, f, v]) => [F[n], f, v])),
+    facts(['catalog', 'isrc'].map(k => [D.meta[k], t.meta[k] && String(t.meta[k])])),
+      el('div', { class: 'acts' }, el('button', { class: 'btn small', onclick: () => lookUp([t]) }, TEXT.look.button))),
+    group([TEXT.p.sound], editable(t, [[D.key, 'key', t.key_regions.length > 1 ? t.key_regions.map(r => `${keyText(r.key)} ${mmss(r.start)}`).join(', ') : keyText(t.key)]]),
+      facts([[TEXT.energy, t.energy], [D.moods, t.moods.join(', ')], [TEXT.cols.length, mmss(t.duration)], [D.loudness, t.lufs != null && `${t.lufs.toFixed(1)} LUFS`],
+        [D.peak, t.loudness.true_peak_db != null && `${t.loudness.true_peak_db.toFixed(1)} dB`]]))];
+  },
+  file: t => {
+    const D = TEXT.d, act = body => guard(() => api('jobs', { tracks: [t.id], ...body }));
+    return [group([D.file], facts([[D.format, qualityText(t)], [D.real, t.lossless && (t.fake == null ? D.real_unknown : t.fake ? D.real_fake : D.real_ok)], [D.path, t.path], [D.source, t.source]]),
       el('div', { class: 'acts' }, el('button', { class: 'btn small', onclick: guard(() => api(`track/${t.id}/reveal`, {})) }, D.explorer),
         el('button', { class: 'btn small', onclick: act({ kind: 'check' }) }, D.quality), el('button', { class: 'btn small', onclick: act({ kind: 'analyze', force: true }) }, D.redo))),
-  ].filter(Boolean));
-  if (open && side.querySelector('details')) side.querySelector('details').open = true;
-  side.scrollTop = keep;
+    t.checks.length > 0 && group([D.checks],
+      ...t.checks.map(c => status(D.check[c.name] || c.name, { pass: 'ok', fail: 'bad', warn: 'warn' }[c.status] || '', c.detail, true)))];
+  },
+};
+let tab = 'beat';
+function openTab(name) {
+  tab = name;
+  for (const b of $('side').querySelectorAll('[role=tab]')) { b.ariaSelected = String(b.dataset.tab === name); b.tabIndex = b.dataset.tab === name ? 0 : -1; }
+  $('tab-page').replaceChildren(...TABS[name](S.side).filter(Boolean));
+  $('tab-page').scrollTop = 0;
+}
+function tabKey(e) {
+  const names = Object.keys(TABS), by = { ArrowRight: 1, ArrowLeft: -1 }[e.key];
+  if (!by) return;
+  e.preventDefault();
+  e.stopPropagation();
+  openTab(names[(names.indexOf(tab) + by + names.length) % names.length]);
+  $('side').querySelector('[aria-selected=true]').focus();
+}
+function drawSide(t) {
+  const keep = S.side?.id === t.id ? $('tab-page')?.scrollTop || 0 : 0, art = el('img', { alt: '' });
+  S.side = t;
+  showCover(art, S.byId.get(t.id) || t, 'art');
+  $('side').replaceChildren(
+    el('header', {}, el('div', { class: 'art' }, art), el('div', { class: 'names' }, el('h2', { 'data-field': 'title', title: TEXT.p.change }, t.title),
+      el('p', { 'data-field': 'artist', title: TEXT.p.change }, t.artist || TEXT.unknown_artist)), el('button', { class: 'btn small', onclick: () => showSide(false) }, TEXT.close)),
+    el('div', { class: 'tabs', role: 'tablist', onkeydown: tabKey }, ...Object.keys(TABS).map(n => el('button', { role: 'tab', 'data-tab': n, 'aria-controls': 'tab-page', onclick: () => openTab(n) }, TEXT.p.tabs[n]))),
+    el('div', { id: 'tab-page', role: 'tabpanel' }));
+  openTab(tab);
+  $('tab-page').scrollTop = keep;
 }
 function showSide(on) {
   if (on && !S.side) return;
@@ -894,9 +968,7 @@ const openSettings = guard(async () => {
 
   const tools = doctor.filter(g => g.title !== 'Settings').flatMap(g => g.rows), has = name => tools.find(r => r.name === name)?.ok;
   openSheet('settings', TEXT.settings, [
-    group(T.music, text('music_dir', T.music_dir, 'folder')),
-    group(T.soulseek, text('soulseek.username', T.username), text('soulseek.password', T.password),
-      flag('soulseek.prefer_extended', T.extended, T.extended_sub)),
+    group(T.soulseek, flag('soulseek.lossless_only', T.lossless, T.lossless_sub), flag('soulseek.prefer_extended', T.extended, T.extended_sub)),
     group(T.dj, ...conf.targets.map(t => toggleRow(...T.targets[t], targets.includes(t), on => {
       targets = conf.targets.filter(x => x === t ? on : targets.includes(x));
       set('export.targets', targets);
@@ -905,12 +977,52 @@ const openSettings = guard(async () => {
     group(T.tags, choice('tags.key_notation', T.notation, T.notations), flag('tags.cover_art', T.cover),
       flag('tags.write_replaygain', T.gain, T.gain_sub), flag('metadata.rename_files', T.rename, T.rename_sub)),
     group(T.analysis, choice('analysis.sections', T.sections, T.section_kinds), choice('analysis.device', T.device, T.devices)),
-    group(T.keys, text('databases.acoustid_key', T.acoustid), text('databases.lastfm_key', T.lastfm), text('databases.discogs_token', T.discogs), flag('databases.ai_lookup', T.ai, T.ai_sub)),
     group(T.setup, ...tools.map(r => status(T.rows[r.name] || r.name, r.ok ? 'ok' : 'bad', r.ok ? T.ready : T.missing)),
       has('essentia') && !has('genre/mood models') && button(T.get_models, job({ kind: 'models' }))),
   ], [save]);
 });
 $('open-settings').onclick = openSettings;
+
+// Setup: every login and key in one place, with a test for each
+const openSetup = guard(async () => {
+  const U = TEXT.u, T = TEXT.s, conf = await api('settings'), v = conf.values, changed = {};
+  const save = el('button', { class: 'btn primary', disabled: true, onclick: guard(async () => {
+    save.disabled = true;
+    try { await api('settings', changed); await start(); closeSheet(); toast(TEXT.saved); } finally { save.disabled = false; }
+  }) }, TEXT.save);
+  const input = (key, label) => {
+    const secret = key in conf.filled, box = el('input', { id: `set-${key}`, type: key === 'soulseek.password' ? 'password' : 'text', autocomplete: 'off', spellcheck: 'false',
+      placeholder: conf.filled[key] ? T.filled : '', oninput: e => { changed[key] = e.target.value; save.disabled = false; } });
+    if (!secret) box.value = v[key] ?? '';
+    return [el('label', { for: `set-${key}` }, label), box];
+  };
+  const field = (key, label, extra) => { const [l, box] = input(key, label); return el('div', { class: 'field' }, l, extra ? el('div', { class: 'with-btn' }, box, extra(box)) : box); };
+  const block = (name, fields, { filled = null, link, test } = {}) => {
+    const line = el('small', { class: 'result' }, filled === null ? '' : filled ? U.set : U.empty);
+    const button = test && el('button', { class: 'btn small', onclick: async () => {
+      button.disabled = true;
+      line.className = 'result';
+      line.textContent = U.testing;
+      try { const r = await api('test', { service: test, values: changed }); line.textContent = r.text; line.classList.add(r.ok ? 'ok' : 'bad'); }
+      catch (e) { line.textContent = e.message; line.classList.add('bad'); } finally { button.disabled = false; }
+    } }, U.test);
+    return group(U[name], ...fields, el('div', { class: 'acts' }, link && el('a', { class: 'btn small', href: link[1], target: '_blank', rel: 'noopener noreferrer' }, link[0]), button, line));
+  };
+  openSheet('setup', TEXT.setup, [
+    group(U.intro),
+    block('folder', [field('music_dir', T.music_dir, box => el('button', { class: 'btn', onclick: guard(async () => {
+      const { paths } = await api('pick', { kind: 'folder' });
+      if (paths[0]) { box.value = changed.music_dir = paths[0]; save.disabled = false; }
+    }) }, T.choose))], { filled: !!v.music_dir }),
+    block('online', [], { test: 'online' }),
+    block('discogs', [field('databases.discogs_token', T.discogs)], { filled: conf.filled['databases.discogs_token'], link: [U.get, 'https://www.discogs.com/settings/developers'], test: 'discogs' }),
+    block('acoustid', [field('databases.acoustid_key', T.acoustid)], { filled: conf.filled['databases.acoustid_key'], link: [U.get, 'https://acoustid.org/new-application'], test: 'acoustid' }),
+    block('lastfm', [field('databases.lastfm_key', T.lastfm)], { filled: conf.filled['databases.lastfm_key'], link: [U.get, 'https://www.last.fm/api/account/create'], test: 'lastfm' }),
+    block('soulseek', [field('soulseek.username', T.username), field('soulseek.password', T.password)], { filled: conf.filled['soulseek.password'], link: [U.signup, 'https://www.slsknet.org/news/'], test: 'soulseek' }),
+    group(U.claude, el('div', { class: 'field' }, el('label', { for: 'set-ai' }, T.ai, el('small', {}, T.ai_sub)), el('input', { id: 'set-ai', type: 'checkbox', checked: v['databases.ai_lookup'], onchange: e => { changed['databases.ai_lookup'] = e.target.checked; save.disabled = false; } }))),
+  ], [save]);
+});
+$('open-setup').onclick = openSetup;
 
 // ---- start ---------------------------------------------------------------
 async function start() {

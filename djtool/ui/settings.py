@@ -18,7 +18,7 @@ CHOICES = {
 FIELDS: dict[str, type] = {
     "music_dir": str,
     "soulseek.username": str, "soulseek.password": str,
-    "soulseek.prefer_extended": bool, "soulseek.min_bitrate": int,
+    "soulseek.prefer_extended": bool, "soulseek.lossless_only": bool, "soulseek.min_bitrate": int,
     "databases.acoustid_key": str, "databases.lastfm_key": str, "databases.discogs_token": str,
     "databases.ai_lookup": bool,
     "tags.key_notation": str, "tags.write_replaygain": bool, "tags.cover_art": bool,

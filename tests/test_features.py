@@ -179,3 +179,78 @@ def test_comment_grouping_and_timeline():
     lines = timeline(a)
     assert "Energy High" in lines[1] and "-7.9 LUFS" in lines[1]
     assert any("Drop 1" in ln and "<-- DROP" in ln for ln in lines)
+
+
+# ---- looking songs up online, and lossless downloads ----
+
+def _cfg():
+    from djtool import config
+    return config.load("/nonexistent.yaml")
+
+
+def test_lookup_only_takes_the_same_version():
+    from djtool.online import fits
+    ok = dict(artist="Yuta Imai", title="Breakthru (Extended Mix)", duration=250)
+    assert fits("Yuta Imai", "Breakthru", 250, ok) > 90
+    assert fits("yuta imai & someone", "Breakthru (Extended Mix)", 250, ok) > 90
+    assert not fits("Yuta Imai", "Breakthru (Kraedt Remix)", 250, ok)
+    assert not fits("Someone Else", "Breakthru", 250, ok) and not fits("Yuta Imai", "Other Song", 250, ok)
+    assert fits("Yuta Imai", "Breakthru", 120, ok) < 78                      # far too long
+
+
+def test_lookup_goes_on_when_a_service_fails(monkeypatch):
+    from djtool import online
+
+    def broken(*a):
+        raise ValueError("down")
+
+    def nothing(*a):
+        return iter(())
+    for name in ("_itunes", "_deezer"):
+        monkeypatch.setattr(online, name, broken)
+    for name in ("_musicbrainz", "_discogs", "_soundcloud", "_youtube"):
+        monkeypatch.setattr(online, name, nothing)
+    monkeypatch.setattr(online, "bandcamp", lambda *a: iter([{"source": "Bandcamp", "artist": "ReeK", "title": "Smackdown", "album": "BespokE", "date": "2021-11-14"}]))
+    for f in (broken, nothing):
+        f.__name__ = "x"
+    found = online.find(_cfg(), "ReeK", "Smackdown", 0)
+    assert (found["album"], found["year"], found["sources"]) == ("BespokE", "2021", ["Bandcamp"])
+
+
+def test_own_tags_stay_and_gaps_are_filled():
+    from djtool import metadata
+    db = {"online": {"album": "Right", "date": "2021-01-02", "label": "L"}}
+    own = metadata.build({"artist": "A", "title": "T", "album": "Mine", "date": "1999"}, "", "", db, Path("a.mp3"))
+    assert (own["album"], own["year"], own["label"]) == ("Mine", "1999", "L")
+    new = metadata.build({"album": "Uploader", "date": "1999"}, "A", "T", db, Path("a.flac"), trust_db=True)
+    assert (new["album"], new["year"]) == ("Right", "2021")
+
+
+def test_get_never_takes_lossy_files(monkeypatch, tmp_path):
+    from djtool import lossless, pipeline, soulseek
+    cfg = _cfg()
+    cfg["library_dir"], cfg["music_dir"] = str(tmp_path), str(tmp_path / "m")
+    cfg["soulseek"].update(username="u", password="p")
+    monkeypatch.setattr(lossless, "search", lambda *a: [])
+    monkeypatch.setattr(lossless, "shops", lambda *a: [{"name": "Bandcamp", "url": "https://bandcamp.com"}])
+    monkeypatch.setattr(soulseek, "search", lambda *a: [soulseek.Candidate("x", "a\\A - T.mp3", bitrate=320)])
+    with pytest.raises(pipeline.NotLossless, match="lossy") as e:
+        pipeline.get("A - T", cfg)
+    assert e.value.shops
+
+    def blocked(*a):
+        raise soulseek.NothingFound("blocked")
+    monkeypatch.setattr(soulseek, "search", blocked)
+    with pytest.raises(pipeline.NotLossless, match="blocked"):
+        pipeline.get("A - T", cfg)
+
+
+def test_connection_test_hides_the_key(monkeypatch):
+    from djtool.ui import connections
+
+    def fail(*a, **k):
+        raise connections.requests.ConnectionError("https://x/?api_key=SECRET")
+    monkeypatch.setattr(connections.requests, "get", fail)
+    r = connections.test(_cfg(), "lastfm", {"databases.lastfm_key": "SECRET"})
+    assert not r["ok"] and "SECRET" not in r["text"]
+    assert connections.test(_cfg(), "discogs", {})["text"] == "Fill it in first."
