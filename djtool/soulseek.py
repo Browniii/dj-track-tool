@@ -17,6 +17,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -209,6 +210,23 @@ class NothingFound(RuntimeError):
     """The search itself ran, but nobody answered."""
 
 
+_paused_until: float = 0.0
+
+
+def usable(cfg) -> bool:
+    """True when Soulseek has credentials and wasn't just seen blocked/unreachable."""
+    s = cfg["soulseek"]
+    return bool(s.get("username") and s.get("password") and time.monotonic() >= _paused_until)
+
+
+def pause_if_down(why: str, seconds: float = 900.0) -> None:
+    """Skip Soulseek for a while after a network block/outage so batch downloads fall back right away."""
+    global _paused_until
+    if why == BLOCKED or "Couldn't connect to Soulseek" in why:
+        _paused_until = time.monotonic() + seconds
+        log.info("  Soulseek looks blocked or offline; skipping it for %d min.", int(seconds // 60))
+
+
 def other_client() -> str:
     """Name of another Soulseek program that is open on this PC, or ""."""
     try:
@@ -262,6 +280,9 @@ def search(ref: Reference, cfg) -> list[Candidate]:
     if not cands:
         log.warning("Couldn't read candidates from Sockseek (exit %s). Output tail: %s",
                     proc.returncode, (proc.stderr or proc.stdout)[-400:])
+    else:
+        global _paused_until
+        _paused_until = 0.0
     return rank(cands, ref, cfg)[: cfg["soulseek"]["max_candidates"]]
 
 

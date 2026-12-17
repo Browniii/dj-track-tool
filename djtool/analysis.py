@@ -177,7 +177,7 @@ def analyze(path: Path, cfg, identity: dict | None = None, artist: str = "", tit
         essentia = B.has_essentia()
         want = a["sections"] == "allin1"
         helper = side.submit(B.sections.find, wav, cfg, want, a["beats"])
-        tags_ml = side.submit(B.ml_tags, wav, cfg) if essentia else None
+        tags_ml = B.listener.submit(B.ml_tags, wav, cfg) if essentia else None
         log.info("  beats%s", " and sections" if want else "")
         progress("sections" if want else "beats")
         allin = _result(helper)
@@ -238,10 +238,10 @@ def analyze(path: Path, cfg, identity: dict | None = None, artist: str = "", tit
             except Exception as e:  # noqa: BLE001
                 log.warning("  genre/mood models failed: %s", e)
             progress("key")
-            audio = B.load_mono(wav, 44100)
-            res.key, res.key_strength = B.key_of(audio, a["key_profile"])
-            for s in res.sections:
-                s.key, s.key_strength = B.key_of(audio[int(s.start * 44100):int(s.end * 44100)], a["key_profile"])
+            found = _result(B.listener.submit(B.keys_of, wav, [(s.start, s.end) for s in res.sections], a["key_profile"]))
+            res.key, res.key_strength = found[0]
+            for s, (s.key, s.key_strength) in zip(res.sections, found[1:]):
+                pass
             bar_s = 240.0 / res.bpm if res.bpm else 2.0
             res.key_regions = smooth_keys(res.sections, res.key, res.key_strength,
                                           a.get("key_change_min_strength", 0.55),
@@ -272,7 +272,8 @@ def analyze(path: Path, cfg, identity: dict | None = None, artist: str = "", tit
         except Exception as ex:  # noqa: BLE001
             log.warning("  database lookup failed: %s", ex)
     except Cancelled:
-        B.sections.close()                               # don't wait minutes for a step nobody needs anymore
+        B.sections.close()
+        B.listener.close()                               # don't wait minutes for a step nobody needs anymore
         raise
     finally:
         side.shutdown(cancel_futures=True)
@@ -294,9 +295,9 @@ def analyze(path: Path, cfg, identity: dict | None = None, artist: str = "", tit
             metadata.enrich_release(cfg, res.db_tags)
         except Exception as ex:  # noqa: BLE001
             log.warning("  release lookup failed: %s", ex)
-        trust = bool(ident.get("verify"))                # fresh download -> database/link values win
+        trust = bool(ident.get("fresh") or ident.get("verify"))                # fresh download -> database/link values win
         res.meta = metadata.build(info.tags, artist, title, res.db_tags, path,
-                                  mix_hint=ident.get("mix", ""), trust_db=trust)
+                                  mix_hint=ident.get("mix", ""), trust_db=trust, facts=ident.get("facts"))
         res.artist, res.title = res.meta["artist"] or res.artist, res.meta["title"] or res.title
         log.info("  metadata: %s - %s%s", res.artist, res.title,
                  "".join(f" | {res.meta[k]}" for k in ("label", "year") if res.meta.get(k)))

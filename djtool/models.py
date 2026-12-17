@@ -110,3 +110,6 @@ class Reference:
     audio_url: str = ""              # something yt-dlp can download to compare fingerprints
     album: str = ""
     cover_url: str = ""              # official artwork from the link, if it has one
+    facts: dict = field(default_factory=dict)         # album, date, label, genre: only what the site says about the release
+    how: str = ""                    # how the name was found: link | database | sound | ai | guess
+    formats: list = field(default_factory=list)       # what yt-dlp offers for the link itself

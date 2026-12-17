@@ -17,6 +17,8 @@ from .util import log, run, which
 
 PLAIN = {"original", "extended", "radio", "album", "single", "version", "mix", "edit", "main", "club", "full", "long", "short", "explicit", "remastered",
          "remaster", "the"}
+OTHER = re.compile(r"\w+mix\b|\blive\b|sped|speed|slowed|reverb|nightcore|hours?\b|boosted|\b8d\b|cover|karaoke|acoustic|mashup", re.I)
+MIXES = re.compile(r"\b(live (at|from|in|on)|dj[- ]?mix|mixed by|continuous mix|essential mix|boiler room|radio show|podcast|mixtape|anthology|compilation|greatest hits|fabric ?\d+|various)\b|\((live|mixed|dj mix)\)", re.I)
 _last: dict[str, float] = {}
 
 
@@ -52,6 +54,9 @@ def _plain(text: str) -> str:
 def _version(title: str) -> set[str]:
     """The words that make it another version: {'kraedt', 'remix'}. Extended and radio edits count as the same song."""
     mix = metadata.split_mix(title)[1].lower()
+    for m in re.findall(r"[\(\[]([^\)\]]*)[\)\]]", title.lower()):
+        if OTHER.search(m):
+            mix += " " + m
     return set(re.findall(r"\w+", mix)) - PLAIN
 
 
@@ -71,9 +76,12 @@ def fits(artist: str, title: str, duration: float, found: dict) -> float:
     if duration and found.get("duration"):
         off = abs(duration - found["duration"])
         score += 0 if off <= 4 else -min(25.0, off / 4)
+    elif duration:
+        score -= 10                                          # can't be checked: one that can goes first
     if metadata.split_mix(title)[1].lower() != metadata.split_mix(found["title"])[1].lower():
         score -= 2
-    return score - 12 * bool(found.get("mixed"))            # a compilation isn't the song's album
+    mixed = found.get("mixed") or (MIXES.search(found.get("album") or "") and not MIXES.search(title))
+    return score - 12 * bool(mixed)                          # a compilation or DJ mix isn't the song's album
 
 
 def _itunes(cfg, artist, title):
@@ -144,11 +152,12 @@ def _day(text) -> str:
     return f"{text[:4]}-{text[4:6]}-{text[6:8]}" if re.fullmatch(r"\d{8}", text or "") else ""
 
 
-def yt_search(cfg, kind: str, words: str) -> list[dict]:
+def yt_search(cfg, kind: str, words: str, flat: bool = False) -> list[dict]:
+    """`flat`: names, uploaders and lengths only, in a second or two instead of ten."""
     exe = which("yt-dlp", cfg["tools"].get("yt_dlp"))
     if not exe:
         return []
-    out = run([exe, "-J", "--no-warnings", "--ignore-errors", f"{kind}:{words}"], timeout=75, check=False).stdout
+    out = run([exe, "-J", "--no-warnings", "--ignore-errors", *(["--flat-playlist"] if flat else []), f"{kind}:{words}"], timeout=75, check=False).stdout
     return [x for x in (json.loads(out).get("entries") or []) if x] if out.strip() else []
 
 
@@ -156,7 +165,7 @@ def from_upload(x: dict, artist: str, source: str) -> dict:
     """An upload's title is often "Artist - Title"; otherwise the uploader is the artist."""
     from .resolve import split_artist_title
     who, name = split_artist_title(x.get("track") or x.get("title") or "")
-    by = x.get("artist") or who or re.sub(r"\s+- Topic$", "", x.get("uploader") or "")
+    by = x.get("artist") or who or re.sub(r"\s+- Topic$", "", x.get("uploader") or x.get("channel") or "")
     return {"source": source, "artist": by, "title": name, "duration": x.get("duration") or 0, "album": x.get("album") or "",
             "date": _day(x.get("release_date") or (x.get("upload_date") if source == "SoundCloud" else "")) or str(x.get("release_year") or ""),
             "genre": x.get("genre") or "", "cover": x.get("thumbnail") or "" if source == "SoundCloud" else ""}
@@ -199,6 +208,9 @@ def find(cfg, artist: str, title: str, duration: float = 0.0) -> dict:
                 f["label"] = dbtags.release_info(cfg, f["release_id"]).get("label", "")
             best.append((score, f))
     best.sort(key=lambda x: -x[0])
+    for _, f in best:                                        # "... September 9 2022" didn't come out in 2021, whatever the service says
+        if f.get("date") and max(re.findall(r"\b(?:19|20)\d\d\b", f.get("album") or ""), default="") > f["date"][:4]:
+            f["date"] = ""
     out: dict = {}
     for _, f in best:
         same = not out or fuzz.token_sort_ratio(_plain(f.get("album", "")), _plain(out.get("album", ""))) >= 85

@@ -75,17 +75,23 @@ def export(analyses, cfg, targets) -> None:
 
 
 def cmd_get(args, cfg):
-    from .pipeline import get
+    from . import links
+    from .pipeline import fetch
     queries = list(args.query)
     if args.file:
         queries += [ln.strip() for ln in Path(to_local_path(args.file)).read_text(encoding="utf-8").splitlines()
                     if ln.strip() and not ln.startswith("#")]
-    done = []
+    done, songs = [], []
+    for q in queries:
+        q = links.unfold(q, cfg)
+        songs += [s["url"] for s in links.expand(q, cfg)["songs"]] if q.startswith("http") and links.is_list(q) else [q]
+    queries = songs
     for q in queries:
         try:
-            p = get(q, cfg)
-            if p:
-                done.append(p)
+            got = fetch(q, cfg)
+            done.append(got.path)
+            for w in got.warnings:
+                log.warning("%s: %s %s", got.path.name, w, q)
         except Exception as e:  # noqa: BLE001
             log.error("Failed: %s: %s", q, e)
     if done and not args.no_export:

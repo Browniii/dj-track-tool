@@ -35,6 +35,9 @@ def checkup(cfg, quick: bool = False) -> list[dict]:
     # start it for real: it can be installed and still crash when a system library is missing
     works = bool(p) and run([p, "--version"], timeout=30, check=False).returncode == 0
     programs.append(_row("sockseek", works, p if works else "installed but won't start, run Setup again" if p else ""))
+    from . import sources
+    s_ok, s_note = sources.status(cfg)
+    programs.append(_row("alt_sources", s_ok, s_note, optional=True))
 
     libraries = [_library(m, quick) for m in LIBRARIES]
     have = (B.models_dir(cfg) / f"{B.EFFNET}.pb").exists()

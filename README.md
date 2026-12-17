@@ -2,15 +2,16 @@
 
 Paste a link (YouTube, Spotify, SoundCloud, Bandcamp…) or `Artist - Title`, and it:
 
-1. **Finds the best copy on Soulseek**: lossless first, the right version (extended/original mix over radio edits), the right length.
-2. **Double-checks it** before keeping it:
+1. **Works out which song it is**, also when the uploader isn't the artist or the title is a mess: the site's own data, then music databases, the sound, and an AI with web search as the last resort.
+2. **Finds a lossless copy**: the link itself, Internet Archive, Jamendo, Bandcamp, SoundCloud (only files their artists give away) and Soulseek. The right version and the right length. If there is none, it takes the link's own audio, tells you, and shows where to buy the song.
+3. **Double-checks it** before keeping it:
    - fingerprint vs. the link's own audio (Chromaprint)
    - AcoustID/MusicBrainz identity
    - length
    - fake-FLAC / upscaled-MP3 detection (fakeflac-go)
 
    If a file fails, it tries the next result.
-3. **Analyzes it**:
+4. **Analyzes it**:
    - beatgrid with **tempo changes** (Beat This!)
    - **song sections** like intro/verse/chorus/break (All-In-One), with **drops** found and cued
    - **key per section**, so key changes show up (Essentia)
@@ -18,7 +19,7 @@ Paste a link (YouTube, Spotify, SoundCloud, Bandcamp…) or `Artist - Title`, an
    - **genre (up to 4 per song) and mood** (Essentia Discogs-EffNet models + MusicBrainz, Last.fm, Discogs)
    - **volume level** (LUFS loudness, measured with ffmpeg)
    - **clean metadata**: tidy title with mix name ("Extended Mix"), remixer, album, year, label, catalog number, ISRC
-4. **Writes it for your DJ software**:
+5. **Writes it for your DJ software**:
    - tags: BPM, key, genre, mood, energy (also in Grouping), comment with sections/drops/keys, ReplayGain, clean metadata, official cover art
    - Serato: dynamic beatgrid + section cues in the file's own tags
    - Rekordbox: XML with dynamic grid, memory cues and hot cues
@@ -34,10 +35,7 @@ It also works on music you already have (`analyze`), and can re-check files (`ch
 The analysis tools (Essentia, All-In-One) only install cleanly on Linux, so the tool runs inside **WSL** (Ubuntu on Windows). You still use it from Windows.
 
 1. Double-click **`Setup.bat`**. It installs Ubuntu if needed, all the analysis tools, and builds `DJ Track Tool.exe`. If it asks for a restart, restart and run it again.
-2. Double-click **`DJ Track Tool.exe`**, open Settings (top right) and fill in the following. The same settings are in `config.yaml`:
-   - `soulseek.username` / `password`
-   - `music_dir`: where finished tracks go
-   - optional (free) keys: AcoustID, Last.fm, Discogs. These enable identity checks, database genres and cover art lookups.
+2. Double-click **`DJ Track Tool.exe`**, open **Setup** (top right) and choose your music folder. Everything else there is optional and free: Discogs, AcoustID, Last.fm, Jamendo, Gemini and Soulseek. Each has a link to get the key and a *Test* button. The same settings are in `config.yaml`.
 3. The end of the Settings page (or `djtool.bat doctor`) shows what's working.
 
 Setup is safe to run again. Doing so updates everything.
@@ -46,10 +44,13 @@ Setup is safe to run again. Doing so updates everything.
 
 Double-click **`DJ Track Tool.exe`** (keep it in this folder; make a shortcut for the desktop or taskbar). Paste one or more links (or drop one in), or add files and folders you already have.
 
+- **Playlists, albums and sets** (YouTube, Spotify, SoundCloud, Bandcamp) first show their songs with covers: take one, some or all. Songs you already have are marked. One song that fails never stops the rest, and *Activity* lists afterwards which ones to look at, with their links.
+- **Downloads go first:** a long analysis pauses between two songs to let a download through.
+- **Your PC stays quick:** work runs at low priority on at most half of the processor. *Settings → Speed* changes that.
 - The list is built for big libraries: search, sorting and scrolling stay instant with 5,000 songs. Filter by text, BPM range, key or energy; click a column to sort. Put words in "quotes" to find them exactly.
 - The top strip shows the beats and bar numbers around the playhead: drag it to scrub, use the mouse wheel to zoom. Click the overview or a section below it to jump there.
 - **Quality** column: `Fake FLAC?` in red means high frequencies are missing, so the file was probably an MP3 before. Click the column to put those on top, or search for `fake`. It's a hint, not proof: it misses some fakes (AAC, Opus, V0 MP3) and can be wrong about old or very dull recordings.
-- **Click a song** to open its details on the right: a pie chart with how much of the song has which BPM (under 5% goes into *Others*), the first beat of every part, sections, tags and file info. Click a BPM or section to jump there.
+- **Click a song** to open its details on the right: the cover and three tabs. *BPM and sections* has a pie chart with how much of the song has which BPM (under 5% goes into *Others*), every place where the beat changes, also to a new offset with the same BPM, and the sections. *Song* has all tags, *File* the format and checks. Half and double are one BPM (130 = 260). Click a BPM or section to jump there.
 - **BPM** shows the most common one; `160 +1` means one more BPM in that song. With a `?` the tool isn't sure.
 - **Your own work is safe:** before a file is changed for the first time, its tags, comment and Serato cues are saved. Cue points you set yourself are never replaced, and your comment stays behind the tool's. *Right-click → Put original tags back* undoes everything (covers the tool added stay).
 - **Each section** shows its BPM and key under the waveform and in the details.
@@ -59,6 +60,7 @@ Double-click **`DJ Track Tool.exe`** (keep it in this folder; make a shortcut fo
 - **Edit**: double-click a title, artist, BPM, key, genre or any field in the details (F2 or right-click edits several at once). It is saved in the file, and analyzing again never undoes it. A song with several BPMs can only be doubled or halved.
 - **Remove or delete:** Del takes a song off the list and leaves the file alone, with *Undo*. Shift+Del moves the file to the Windows Recycle Bin, after asking.
 - **Several songs at once:** Ctrl+click, Shift+click or Ctrl+A, then right-click.
+- **Missing album, year or label?** *Look up info* (Song tab or right-click) asks iTunes, Deezer, MusicBrainz, Discogs, Bandcamp, SoundCloud and YouTube. For one song you tick what to take over; for several it only fills what's empty.
 - **No cover?** *Right-click → Find cover* searches again for that song.
 - **Right-click** a song for: play, what mixes with it, everything by that artist, copy its name, Show in Explorer, details, check quality, analyze again.
 - **Mixes with this** shows only tracks with a matching key and a tempo within 6%. BPMs with less than 5% of a song don't count.
@@ -135,7 +137,7 @@ It's **accepted with a warning** if nothing could confirm the identity, for exam
 | Job | Tool |
 |---|---|
 | Soulseek | [Sockseek](https://github.com/fiso64/sockseek) (formerly sldl) |
-| Links | [yt-dlp](https://github.com/yt-dlp/yt-dlp), [spotDL](https://github.com/spotDL/spotify-downloader) |
+| Links | [yt-dlp](https://github.com/yt-dlp/yt-dlp) (if it fails, the one of [Stacher](https://stacher.io) if that's installed), [spotDL](https://github.com/spotDL/spotify-downloader) |
 | Decode/convert | [FFmpeg](https://ffmpeg.org) |
 | Fingerprints | [Chromaprint/fpcalc](https://acoustid.org/chromaprint), [AcoustID](https://acoustid.org), [pyacoustid](https://github.com/beetbox/pyacoustid) |
 | Fake lossless | [fakeflac-go](https://github.com/drichline/fakeflac-go) |

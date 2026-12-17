@@ -7,7 +7,7 @@ const audio = $('audio');
 
 const S = {
   tracks: [], byId: new Map(), list: [], jobs: new Map(), current: null, picked: null, marks: new Set(), section: -1, notation: 'camelot', canGet: false, rate: 150,
-  sort: { by: 'added', up: false }, mixes: false, logs: new Map(), openLogs: new Set(), sheet: null,
+  sort: { by: 'added', up: false }, mixes: false, logs: new Map(), openLogs: new Set(), openWarnings: new Set(), sheet: null,
 };
 
 // ---- small helpers -------------------------------------------------------
@@ -671,10 +671,58 @@ const query = $('query');
 const find = guard(async text => {
   if (!text.trim()) return query.focus();
   if (!S.canGet) { await openSetup(); return toast(TEXT.need_login); }
+  if (/^(https?:\/\/|spotify:)\S+$/.test(text.trim())) {                  // a playlist first asks which songs
+    $('find').ariaBusy = 'true';
+    toast(TEXT.l.reading);
+    try {
+      const list = await api('link', { url: text.trim() });
+      if (list.songs) { query.value = ''; return choose(list, text.trim()); }
+    } finally { $('find').ariaBusy = 'false'; }
+  }
   const { jobs } = await api('jobs', { kind: 'get', query: text });
   query.value = '';
   toast(TEXT.queued(jobs.length));
 });
+const sameName = s => s.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+function choose(list, url) {
+  const L = TEXT.l, known = new Set(S.tracks.map(t => sameName(`${t.artist} ${t.title}`)));
+  if (!list.songs.length) return toast(L.empty);
+  const songs = list.songs.map(s => ({ ...s, have: known.has(sameName(`${s.artist} ${s.title}`)) })), on = new Set(songs.filter(s => !s.have));
+  let last = null;
+  const count = el('span', { class: 'count' }), go = el('button', { class: 'btn primary', onclick: guard(async () => {
+    go.disabled = true;
+    try {
+      await api('jobs', { kind: 'get', title: list.title, songs: songs.filter(s => on.has(s)).map(({ url, title, artist }) => ({ url, title, artist })) });
+      closeSheet();
+      toast(TEXT.queued(1));
+    } finally { draw(); }
+  }) });
+  const items = songs.map((s, i) => {
+    const box = el('input', { type: 'checkbox', checked: on.has(s) });
+    box.onclick = e => {                                                 // Shift: everything between this one and the last
+      const [a, b] = e.shiftKey && last !== null ? [Math.min(i, last), Math.max(i, last)] : [i, i];
+      for (let k = a; k <= b; k++) if (!items[k].node.hidden) { box.checked ? on.add(songs[k]) : on.delete(songs[k]); items[k].box.checked = box.checked; }
+      last = i;
+      draw();
+    };
+    const node = el('label', { class: 'pick' }, box, s.cover ? el('img', { src: s.cover, loading: 'lazy', decoding: 'async', alt: '', referrerPolicy: 'no-referrer' }) : el('i'),
+      el('span', {}, el('b', {}, s.title), el('small', {}, s.artist)), el('small', {}, s.have ? L.have : ''), el('small', {}, s.duration ? mmss(s.duration) : ''));
+    return { node, box, words: `${s.title} ${s.artist}`.toLowerCase() };
+  });
+  const draw = () => { count.textContent = L.count(on.size, songs.length); go.textContent = L.get(on.size); go.disabled = !on.size; };
+  const all = yes => () => { items.forEach((it, i) => { if (it.node.hidden) return; it.box.checked = yes; yes ? on.add(songs[i]) : on.delete(songs[i]); }); draw(); };
+  openSheet('choose', list.title, [
+    el('div', { class: 'picktools' }, el('input', { type: 'search', placeholder: L.filter, ariaLabel: L.filter, oninput: e => { const q = e.target.value.toLowerCase(); for (const it of items) it.node.hidden = !it.words.includes(q); } }),
+      el('button', { class: 'btn', onclick: all(true) }, L.all), el('button', { class: 'btn', onclick: all(false) }, L.none)),
+    list.more && el('div', { class: 'picktools' }, el('small', {}, L.more(songs.length)), el('button', { class: 'btn small', onclick: guard(async e => {
+      e.target.disabled = true;
+      e.target.textContent = L.reading;
+      try { const full = await api('link', { url, full: true }); if (S.sheet === 'choose') choose(full, url); } finally { e.target.disabled = false; e.target.textContent = L.load_all; }
+    }) }, L.load_all)),
+    el('div', { class: 'picks' }, ...items.map(it => it.node)),
+  ], [go, count]);
+  draw();
+}
 $('find').onsubmit = e => { e.preventDefault(); find(query.value); };
 query.addEventListener('paste', e => {                                  // several links at once, one per line
   const text = e.clipboardData.getData('text');
@@ -719,6 +767,11 @@ const drawJobs = idle(() => {
       j.started > 0 && el('button', { class: 'btn small', onclick: guard(() => toggleLog(j.id)) }, S.openLogs.has(j.id) ? TEXT.hide_log : TEXT.show_log)),
     ...j.checks.map(c => el('p', {}, `${TEXT.d.check[c.name] || c.name}: ${c.detail}`)),
     j.links?.length > 0 && el('div', { class: 'acts' }, ...j.links.map(l => el('a', { class: 'btn small', href: l.url, target: '_blank', rel: 'noopener noreferrer' }, TEXT.buy(l.name)))),
+    j.total > 1 && j.warnings.length > 0 && el('div', { class: 'acts' }, el('button', { class: 'btn small', onclick: () => { S.openWarnings.delete(j.id) || S.openWarnings.add(j.id); drawJobs(); } },
+      S.openWarnings.has(j.id) ? TEXT.l.hide : TEXT.l.warnings(j.warnings.length))),
+    ...(j.total > 1 && !S.openWarnings.has(j.id) ? [] : j.warnings).map(w => el('div', { class: `warn${w.failed ? ' failed' : ''}` }, el('b', {}, w.song), el('p', {}, w.text),
+      el('div', { class: 'acts' }, w.url && el('a', { class: 'btn small', href: w.url, target: '_blank', rel: 'noopener noreferrer' }, TEXT.l.open),
+        ...w.shops.map(l => el('a', { class: 'btn small', href: l.url, target: '_blank', rel: 'noopener noreferrer' }, TEXT.buy(l.name)))))),
     S.openLogs.has(j.id) && el('pre', { class: 'log', 'data-log': j.id }, S.logs.get(j.id).join('\n')))));
   if (!list.length) $('jobs').append(el('div', { class: 'job' }, TEXT.empty_jobs));
   for (const pre of $('jobs').querySelectorAll('.log')) pre.scrollTop = pre.scrollHeight;
@@ -732,7 +785,7 @@ async function toggleLog(id) {
 function finished(j) {
   if (j.error || j.note) toast(j.error || j.note);
   $('outdated').disabled = false;
-  if (j.kind === 'check' || j.links?.length) showJobs(true);
+  if (j.kind === 'check' || j.links?.length || j.warnings?.length) { if (j.warnings?.length) S.openWarnings.add(j.id); showJobs(true); }
   if (j.kind === 'get' && j.tracks.length && audio.paused) select(j.tracks[0]);        // never interrupt what's playing
 }
 function listen() {
@@ -968,7 +1021,8 @@ const openSettings = guard(async () => {
 
   const tools = doctor.filter(g => g.title !== 'Settings').flatMap(g => g.rows), has = name => tools.find(r => r.name === name)?.ok;
   openSheet('settings', TEXT.settings, [
-    group(T.soulseek, flag('soulseek.lossless_only', T.lossless, T.lossless_sub), flag('soulseek.prefer_extended', T.extended, T.extended_sub)),
+    group(T.soulseek, flag('sources.enabled', T.alt_sources, T.alt_sources_sub), choice('sources.quality', T.alt_quality, T.alt_qualities),
+      flag('soulseek.link_fallback', T.fallback, T.fallback_sub), flag('soulseek.lossless_only', T.lossless, T.lossless_sub), flag('soulseek.prefer_extended', T.extended, T.extended_sub)),
     group(T.dj, ...conf.targets.map(t => toggleRow(...T.targets[t], targets.includes(t), on => {
       targets = conf.targets.filter(x => x === t ? on : targets.includes(x));
       set('export.targets', targets);
@@ -976,7 +1030,7 @@ const openSettings = guard(async () => {
     text('export.engine_library', T.engine_library, 'folder'), button(T.rewrite, job({ kind: 'export' }), !S.tracks.length)),
     group(T.tags, choice('tags.key_notation', T.notation, T.notations), flag('tags.cover_art', T.cover),
       flag('tags.write_replaygain', T.gain, T.gain_sub), flag('metadata.rename_files', T.rename, T.rename_sub)),
-    group(T.analysis, choice('analysis.sections', T.sections, T.section_kinds), choice('analysis.device', T.device, T.devices)),
+    group(T.analysis, choice('analysis.sections', T.sections, T.section_kinds), choice('analysis.load', T.load, T.loads), choice('analysis.device', T.device, T.devices)),
     group(T.setup, ...tools.map(r => status(T.rows[r.name] || r.name, r.ok ? 'ok' : 'bad', r.ok ? T.ready : T.missing)),
       has('essentia') && !has('genre/mood models') && button(T.get_models, job({ kind: 'models' }))),
   ], [save]);
@@ -1019,6 +1073,12 @@ const openSetup = guard(async () => {
     block('acoustid', [field('databases.acoustid_key', T.acoustid)], { filled: conf.filled['databases.acoustid_key'], link: [U.get, 'https://acoustid.org/new-application'], test: 'acoustid' }),
     block('lastfm', [field('databases.lastfm_key', T.lastfm)], { filled: conf.filled['databases.lastfm_key'], link: [U.get, 'https://www.last.fm/api/account/create'], test: 'lastfm' }),
     block('soulseek', [field('soulseek.username', T.username), field('soulseek.password', T.password)], { filled: conf.filled['soulseek.password'], link: [U.signup, 'https://www.slsknet.org/news/'], test: 'soulseek' }),
+    block('sources', [field('sources.dir', T.alt_dir, box => el('button', { class: 'btn', onclick: guard(async () => {
+      const { paths } = await api('pick', { kind: 'folder' });
+      if (paths[0]) { box.value = changed['sources.dir'] = paths[0]; save.disabled = false; }
+    }) }, T.choose))], { test: 'sources' }),
+    block('jamendo', [field('databases.jamendo_id', T.jamendo)], { filled: conf.filled['databases.jamendo_id'], link: [U.get, 'https://devportal.jamendo.com/'], test: 'jamendo' }),
+    block('gemini', [field('databases.gemini_key', T.gemini)], { filled: conf.filled['databases.gemini_key'], link: [U.get, 'https://aistudio.google.com/apikey'], test: 'gemini' }),
     group(U.claude, el('div', { class: 'field' }, el('label', { for: 'set-ai' }, T.ai, el('small', {}, T.ai_sub)), el('input', { id: 'set-ai', type: 'checkbox', checked: v['databases.ai_lookup'], onchange: e => { changed['databases.ai_lookup'] = e.target.checked; save.disabled = false; } }))),
   ], [save]);
 });

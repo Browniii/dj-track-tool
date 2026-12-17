@@ -29,6 +29,17 @@ def _discogs(cfg, key):
     return (True, "Works.") if r.ok else (False, "Discogs doesn't accept this token.")
 
 
+def _gemini(cfg, key):                                   # asks for the model's description, which costs nothing
+    r = _get(cfg, f"https://generativelanguage.googleapis.com/v1beta/models/{cfg['databases']['gemini_model']}", headers={"x-goog-api-key": key})
+    return (True, "Works.") if r.ok else (False, "Google doesn't have this model any more. Change gemini_model in config.yaml." if r.status_code == 404
+                                          else "Google doesn't accept this key.")
+
+
+def _jamendo(cfg, key):
+    d = _get(cfg, "https://api.jamendo.com/v3.0/tracks/", params={"client_id": key, "format": "json", "limit": 1}).json()
+    return (True, "Works.") if d.get("headers", {}).get("status") == "success" else (False, "Jamendo doesn't accept this client ID.")
+
+
 def _soulseek(cfg, _):
     from .. import soulseek
     from ..models import Reference
@@ -37,6 +48,11 @@ def _soulseek(cfg, _):
     except RuntimeError as e:
         return False, str(e)
     return True, "Works."
+
+
+def _sources(cfg, _):
+    from .. import sources
+    return sources.status(cfg)
 
 
 def _online(cfg, _):
@@ -51,7 +67,8 @@ def _online(cfg, _):
 
 
 TESTS = {"acoustid": (_acoustid, "databases.acoustid_key"), "lastfm": (_lastfm, "databases.lastfm_key"), "discogs": (_discogs, "databases.discogs_token"),
-         "soulseek": (_soulseek, "soulseek.password"), "online": (_online, "")}
+         "gemini": (_gemini, "databases.gemini_key"), "jamendo": (_jamendo, "databases.jamendo_id"), "soulseek": (_soulseek, "soulseek.password"),
+         "sources": (_sources, ""), "online": (_online, "")}
 
 
 def test(cfg, service: str, typed: dict) -> dict:
@@ -60,7 +77,8 @@ def test(cfg, service: str, typed: dict) -> dict:
         raise ValueError("Unknown service.")
     run, secret = TESTS[service]
     cfg = copy.deepcopy(cfg)
-    for k in ("soulseek.username", "soulseek.password", "databases.acoustid_key", "databases.lastfm_key", "databases.discogs_token"):
+    for k in ("soulseek.username", "soulseek.password", "sources.dir", "databases.acoustid_key", "databases.lastfm_key", "databases.discogs_token",
+              "databases.gemini_key", "databases.jamendo_id"):
         if isinstance(typed.get(k), str) and typed[k].strip():
             part, name = k.split(".")
             cfg[part][name] = typed[k].strip()

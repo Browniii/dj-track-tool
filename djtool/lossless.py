@@ -1,7 +1,9 @@
 """Lossless files without Soulseek, only from places that are allowed to give them away:
 
   1. Internet Archive: releases with a Creative Commons or public domain licence
-  2. SoundCloud: the original file, when the artist switched its download on
+  2. Jamendo: music under free licences (needs a free client id)
+  3. Bandcamp: the free download, when the artist offers one
+  4. SoundCloud: the original file, when the artist switched its download on
 When neither has the song, shops(): where it can be bought as FLAC or WAV. Streaming services aren't here: their lossless
 streams are copy-protected."""
 from __future__ import annotations
@@ -17,7 +19,7 @@ import requests
 
 from . import online
 from .models import Reference
-from .util import log, run, safe_name, which
+from .util import log, safe_name, ytdlp
 
 EXT = {"flac", "wav", "aiff", "aif"}
 
@@ -30,6 +32,7 @@ class Direct:
     ext: str
     score: float = 100.0
     username: str = ""
+    page: str = ""                   # yt-dlp's name of the format, when `url` is a page and not the file
 
     def describe(self) -> str:
         return f"{self.title} [{self.ext.upper()}] from {self.source}"
@@ -56,19 +59,55 @@ def _archive(ref: Reference, cfg):
                 yield Direct("Internet Archive", f"{name['artist']} - {name['title']}", f"https://archive.org/download/{quote(doc['identifier'])}/{quote(f['name'])}", ext, score)
 
 
+def _jamendo(ref: Reference, cfg):
+    key = cfg["databases"].get("jamendo_id")
+    if not key:
+        return
+    d = online._ask("https://api.jamendo.com/v3.0/tracks/", cfg, 0.5, client_id=key, format="json", limit=10, audiodlformat="flac",
+                    search=f"{ref.artist} {online._plain(ref.title)}") or {}
+    for x in d.get("results", []):
+        found = {"title": x.get("name") or "", "artist": x.get("artist_name") or "", "duration": x.get("duration") or 0}
+        if x.get("audiodownload_allowed") and x.get("audiodownload") and (score := online.fits(ref.artist, ref.title, ref.duration or 0, found)) >= 78:
+            yield Direct("Jamendo", f"{found['artist']} - {found['title']}", x["audiodownload"], "flac", score)
+
+
+def _lossless_format(formats: list[dict]) -> dict | None:
+    """The original or free download among a page's formats, if it's lossless."""
+    return next((f for want in ("flac", "wav", "aiff-lossless", "aiff", "download") for f in formats
+                 if (f.get("id") or f.get("format_id")) == want and (f.get("ext") or "").lower() in EXT), None)
+
+
+def _link(ref: Reference, cfg):
+    """The given page itself offers the file."""
+    if own := _lossless_format(ref.formats):
+        yield Direct("the link itself", f"{ref.artist} - {ref.title}", ref.source_url, own["ext"], 110.0, page=own["id"])
+
+
+def _bandcamp(ref: Reference, cfg):
+    for x in online.bandcamp(cfg, ref.artist, ref.title):
+        if x["url"] and x["url"] != ref.source_url and (score := online.fits(ref.artist, ref.title, 0, x)) >= 78:
+            page = json.loads(ytdlp(["-J", "--no-playlist", "--no-warnings", x["url"]], cfg, timeout=60))
+            own, length = _lossless_format(page.get("formats") or []), page.get("duration") or 0
+            if own and (not ref.duration or not length or abs(length - ref.duration) < 30):
+                yield Direct("Bandcamp", f"{x['artist']} - {x['title']}", x["url"], own["ext"], score, page=own["format_id"])
+            return
+
+
 def _soundcloud(ref: Reference, cfg):
     for x in online.yt_search(cfg, "scsearch6", f"{ref.artist} {ref.title}"):
         own = next((f for f in x.get("formats") or [] if f.get("format_id") == "download" and (f.get("ext") or "").lower() in EXT), None)
         found = online.from_upload(x, ref.artist, "SoundCloud")
         if own and (score := online.fits(ref.artist, ref.title, ref.duration or 0, found)) >= 78:
-            yield Direct("SoundCloud", f"{found['artist']} - {found['title']}", x["webpage_url"], own["ext"].lower(), score)
+            yield Direct("SoundCloud", f"{found['artist']} - {found['title']}", x["webpage_url"], own["ext"].lower(), score, page="download")
 
 
 def search(ref: Reference, cfg) -> list[Direct]:
     out: list[Direct] = []
-    for place in (_archive, _soundcloud):
+    for place in (_link, _archive, _jamendo, _bandcamp, _soundcloud):
         try:
             out += place(ref, cfg)
+            if any(c.score >= 110 for c in out):
+                break                                    # the link itself has it, nothing can be a better match
         except Exception as e:  # noqa: BLE001
             log.info("  %s didn't answer (%s)", place.__name__.strip("_"), type(e).__name__)
     return sorted(out, key=lambda c: -c.score)
@@ -78,8 +117,11 @@ def download(c: Direct, cfg, dest: Path) -> Path | None:
     tmp = Path(tempfile.mkdtemp(prefix="direct-", dir=dest))
     log.info("Downloading %s", c.describe())
     f = tmp / f"{safe_name(c.title)}.{c.ext}"
-    if c.source == "SoundCloud":
-        run([which("yt-dlp", cfg["tools"].get("yt_dlp")), "-f", "download", "--no-playlist", "--no-warnings", "-o", str(f.with_suffix(".%(ext)s")), c.url], timeout=1800, check=False)
+    if c.page:
+        try:
+            ytdlp(["-f", c.page, "--no-playlist", "--no-warnings", c.url], cfg, timeout=1800, out=tmp / "song.%(ext)s")
+        except RuntimeError as e:
+            log.info("  %s", e)
         return next((p for p in tmp.iterdir() if p.suffix.lower().lstrip(".") in EXT), None)
     with requests.get(c.url, stream=True, timeout=60, headers={"User-Agent": cfg["databases"]["user_agent"]}) as r:
         if not r.ok:

@@ -8,6 +8,7 @@ import os
 import re
 import shutil
 import subprocess
+import threading
 import time
 from functools import lru_cache
 from pathlib import Path
@@ -90,6 +91,61 @@ def run(cmd: Sequence[str], timeout: int | None = None, check: bool = True,
         tail = (proc.stderr or proc.stdout or "").strip()[-2000:]
         raise RuntimeError(f"{Path(str(cmd[0])).name} failed ({proc.returncode}): {tail}")
     return proc
+
+
+def gentle(on: bool) -> None:
+    """Keep the calling thread and every program it starts from now on out of the way of the PC's other work: half of the
+    processor at most, at low priority. Threads of the page itself aren't touched, so the app stays quick."""
+    if not hasattr(os, "sched_setaffinity"):
+        return
+    cores = os.cpu_count() or 2
+    try:
+        os.sched_setaffinity(0, range(max(1, cores // 2) if on else cores))
+        os.setpriority(os.PRIO_PROCESS, threading.get_native_id(), 10 if on else 0)
+    except OSError:                                      # going back to normal priority isn't always allowed
+        pass
+
+
+def give_back() -> None:
+    """Return memory that is free but still held to the system."""
+    import ctypes
+    import gc
+    gc.collect()
+    try:
+        ctypes.CDLL("libc.so.6").malloc_trim(0)
+    except (OSError, AttributeError):
+        pass
+
+
+@lru_cache(maxsize=1)
+def _stacher() -> str:
+    """The yt-dlp of Stacher (a Windows app for it), which keeps itself up to date and brings everything it needs."""
+    places = [Path.home() / ".stacher"] if os.name == "nt" else Path("/mnt/c/Users").glob("*/.stacher") if Path("/mnt/c/Users").exists() else []
+    return next((str(p / "yt-dlp.exe") for p in places if (p / "yt-dlp.exe").is_file()), "")
+
+
+def ytdlp(args: Sequence[str], cfg, timeout: int = 120, out: Path | None = None) -> str:
+    """Run yt-dlp, and when it fails once more with Stacher's if that is installed (sites change, one of them is often newer).
+    `out`: path of the file to write, with yt-dlp's %(ext)s. Returns what it printed."""
+    own, error = which("yt-dlp", cfg["tools"].get("yt_dlp")), RuntimeError("yt-dlp is needed for links. Run setup again.")
+    for exe in filter(None, (own, _stacher())):
+        stacher = exe != own
+        cmd = [exe, *args[:-1]]
+        if out:
+            cmd += ["-o", to_windows_path(out) if stacher else str(out)]
+        if stacher and (Path(exe).parent / "ffmpeg.exe").exists():
+            cmd += ["--ffmpeg-location", to_windows_path(Path(exe).parent)]
+        try:
+            return run([*cmd, args[-1]], timeout=timeout, cwd=Path(exe).parent if stacher else None).stdout
+        except (RuntimeError, OSError, subprocess.TimeoutExpired) as e:
+            error = e
+            log.info("  yt-dlp%s failed: %s", " (Stacher)" if stacher else "", _reason(e))
+    raise RuntimeError(_reason(error)) from None
+
+
+def _reason(e: Exception) -> str:
+    lines = [ln for ln in str(e).splitlines() if "ERROR:" in ln]
+    return re.sub(r"^.*?ERROR:\s*(\[[^\]]+\]\s*)?", "", lines[-1])[:300] if lines else str(e).splitlines()[0][:300] if str(e) else type(e).__name__
 
 
 def file_id(path: str | Path) -> str:

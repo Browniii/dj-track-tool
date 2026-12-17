@@ -8,10 +8,18 @@ file_name_format: "{artist} - {title}"
 soulseek:
   username: ""
   password: ""
+  lossless_only: true                    # take only FLAC/WAV/AIFF from Soulseek
+  link_fallback: true                    # nothing lossless anywhere: take the audio of the link itself and say so
   preferred_formats: [flac, wav, aiff, mp3]
   min_bitrate: 320
   prefer_extended: true                  # extended/original mixes over radio edits
   max_candidates: 8
+
+sources:                                 # portable fallback when Soulseek is blocked or has no lossless copy
+  enabled: true
+  dir: ""                                # empty = ./sources next to config.yaml
+  quality: cd                            # cd (16-bit, plays on every DJ player) | hires | best | default
+  services: [Qobuz, Tidal, Deezer, Amazon Music]
 
 verify:
   require_fingerprint_match: true        # reject files whose fingerprint says it's another song
@@ -19,6 +27,7 @@ verify:
   min_spectrum_score: 95                 # fake-FLAC threshold (fakeflac-go)
 
 analysis:
+  load: light                            # light: at most half of the processor, low priority | full
   sections: allin1                       # allin1 (verse/chorus/...) or phrases (16-bar blocks named by energy)
   key_profile: edma                      # edma suits electronic music; temperley/krumhansl for pop/rock
   round_bpm: true
@@ -39,7 +48,9 @@ metadata:
 databases:                               # all free and optional, but recommended
   acoustid_key: ""                       # https://acoustid.org/new-application
   lastfm_key: ""                         # https://www.last.fm/api/account/create
-  ai_lookup: true                        # unclear YouTube titles: ask Claude, which may search the web (needs Claude Code, logged in)
+  ai_lookup: true                        # unclear titles: ask Gemini (key below) or Claude (needs Claude Code, logged in); both may search the web
+  gemini_key: ""                         # https://aistudio.google.com/apikey
+  jamendo_id: ""                         # https://devportal.jamendo.com
   discogs_token: ""                      # https://www.discogs.com/settings/developers
 
 tags:

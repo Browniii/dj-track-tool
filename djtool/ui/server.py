@@ -29,7 +29,7 @@ from .jobs import Runner
 STATIC = Path(__file__).resolve().parent / "static"
 BROWSER_PLAYS = {".mp3", ".flac", ".wav", ".ogg", ".opus", ".m4a", ".mp4", ".aac"}
 IDLE_EXIT = 45                 # seconds without a window before the server stops by itself
-CSP = ("default-src 'self'; img-src 'self' data: blob: https://*.mzstatic.com https://*.dzcdn.net https://*.bcbits.com https://*.sndcdn.com; style-src 'self' 'unsafe-inline'; "
+CSP = ("default-src 'self'; img-src 'self' data: blob: https://*.mzstatic.com https://*.dzcdn.net https://*.bcbits.com https://*.sndcdn.com https://*.ytimg.com https://*.scdn.co https://*.spotifycdn.com; style-src 'self' 'unsafe-inline'; "
        "media-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
 
 
@@ -241,6 +241,12 @@ class App:
 
     def add_job(self, body: dict) -> dict:
         kind = body.get("kind")
+        if kind == "get" and isinstance(body.get("songs"), list):        # chosen from a playlist
+            songs = [{k: str(s.get(k) or "")[:500] for k in ("url", "title", "artist")} for s in body["songs"][:5000] if isinstance(s, dict)]
+            songs = [s for s in songs if re.match(r"https?://", s["url"])]
+            if not songs:
+                raise HttpError(400, "Choose at least one song.")
+            return {"jobs": [self.runner.add("get", str(body.get("title") or "Playlist")[:200], {"songs": songs}).id]}
         if kind == "get":
             text = str(body.get("query", "")).strip()
             queries = [q.strip() for q in text.splitlines() if q.strip() and not q.startswith("#")]
@@ -453,7 +459,7 @@ class Handler(BaseHTTPRequestHandler):
     def _post(self, path: str):
         app = self.app
         size = int(self.headers.get("Content-Length") or 0)
-        if size > 1_000_000:
+        if size > 3_000_000:
             self.close_connection = True
             raise HttpError(413, "Too much at once.")
         try:
@@ -476,6 +482,16 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError as e:
                 raise HttpError(400, str(e)) from None
             return self._json(settings.read(app.config_path))
+        if path == "/api/link":                          # is it a playlist? Then its songs, to choose from
+            from .. import links
+            url = links.unfold(str(body.get("url") or "")[:2000], app.cfg)
+            if not re.match(r"https?://", url) or not links.is_list(url):
+                return self._json({"songs": None})
+            try:
+                found = links.expand(url, app.cfg, bool(body.get("full")))
+            except (RuntimeError, OSError, ValueError, KeyError) as e:
+                raise HttpError(400, f"This list can't be read: {e}") from None
+            return self._json(found)
         if path == "/api/test":
             from . import connections
             try:

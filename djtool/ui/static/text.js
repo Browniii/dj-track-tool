@@ -1,6 +1,6 @@
 // Every word the app shows, in one place. Change anything you like.
 export const TEXT = {
-  find_placeholder: 'Paste a link, or type Artist - Title',
+  find_placeholder: 'Paste a song or playlist link, or type Artist - Title',
   find: 'Download',
   add_files: 'Add files',
   add_folder: 'Add folder',
@@ -98,17 +98,28 @@ export const TEXT = {
     check: { decode: 'File is intact', duration: 'Length', acoustid: 'Fingerprint', reference: "Matches the link's audio", spectrum: 'Real quality', identity: 'Right song' },
   },
 
+  // choosing songs from a playlist
+  l: {
+    reading: 'Reading the link', filter: 'Search this list', all: 'Select all', none: 'Select none', have: 'In your library', load_all: 'Load the whole list',
+    more: n => `Spotify shows the first ${n} songs. Loading the rest can take some minutes.`,
+    get: n => n ? `Download ${n.toLocaleString()} ${n === 1 ? 'song' : 'songs'}` : 'Choose songs', count: (n, all) => `${n.toLocaleString()} of ${all.toLocaleString()} selected`,
+    empty: 'This list has no songs that can be opened.', open: 'Open link', warnings: n => `${n} to look at`, hide: 'Hide',
+  },
+
   // logins and keys
   u: {
     intro: ['Logins and keys', 'Only the music folder is needed. Everything else is free and makes the app find more. Keys stay on this PC, in config.yaml.'],
     set: 'Filled in', empty: 'Not filled in', get: 'Get a free key', test: 'Test', testing: 'Testing', signup: 'About Soulseek',
     folder: ['Music folder', 'Where finished downloads go.'],
-    soulseek: ['Soulseek', 'A sharing network with many lossless files. Many campuses and offices block it. Without it, the app looks on the Internet Archive and SoundCloud and shows where to buy the song.'],
+    soulseek: ['Soulseek', 'A sharing network with many lossless files. Many campuses and offices block it. Without it, the app falls back to the built-in sources below.'],
+    sources: ['Fallback sources', 'Downloads FLAC from Tidal, Qobuz, Deezer and Amazon Music when Soulseek is blocked or has no copy. Leave the folder empty to use the portable sources/ folder inside this app.'],
     discogs: ['Discogs', 'Best for rare and vinyl releases: album, label and year. On their page, press "Generate new token".'],
     acoustid: ['AcoustID', 'Recognizes a song by its sound, to check that a download is the right one.'],
     lastfm: ['Last.fm', 'Adds genres and moods that listeners gave.'],
-    online: ['Song info without a key', 'iTunes, Deezer, MusicBrainz and Bandcamp, plus the Internet Archive for lossless files.'],
-    claude: ['Claude', 'Reads unclear YouTube titles. Needs Claude Code: open a terminal, run claude and type /login once.'],
+    online: ['Works without a key', 'iTunes, Deezer, MusicBrainz and Bandcamp for song info. Internet Archive, Bandcamp and SoundCloud for lossless files their artists give away.'],
+    jamendo: ['Jamendo', 'Lossless files of independent artists, free to download. Create an app on their page and copy its client ID.'],
+    gemini: ['Gemini', 'Finds out which song an unclear upload is, with Google Search. Only asked when nothing else works. The title, description and some comments of the upload are sent to Google.'],
+    claude: ['Claude', 'Does the same as Gemini and is asked after it. Needs Claude Code: open a terminal, run claude and type /login once.'],
   },
 
   // settings sheet
@@ -116,7 +127,10 @@ export const TEXT = {
     choose: 'Choose', filled: 'Saved. Type to replace it.',
     music: ['Music folder', 'Finished downloads go here.'], music_dir: 'Folder',
     soulseek: ['Downloads', ''],
-    username: 'Username', password: 'Password', extended: 'Prefer extended mixes', extended_sub: 'Over radio edits', lossless: 'Only lossless files', lossless_sub: 'FLAC, WAV or AIFF, never MP3',
+    username: 'Username', password: 'Password', extended: 'Prefer extended mixes', extended_sub: 'Over radio edits', lossless: 'Only lossless files', lossless_sub: 'From Soulseek, only FLAC, WAV or AIFF', fallback: 'Use the link when nothing is lossless', fallback_sub: 'Downloads the audio of the link itself and tells you',
+    alt_sources: 'Use fallback lossless sources', alt_sources_sub: 'Try Tidal, Qobuz, Deezer and Amazon Music when Soulseek fails',
+    alt_dir: 'Sources folder (optional)', alt_quality: 'Fallback quality',
+    alt_qualities: { cd: 'CD 16-bit (best for DJ decks)', hires: 'Hi-Res 24-bit', best: 'Best available', default: 'Source default' },
     dj: ['DJ software', 'Where beatgrids, cues and keys are written after each analysis.'],
     targets: {
       tags: ['File tags', 'Works everywhere'], serato: ['Serato', 'Saved inside the files'], rekordbox: ['Rekordbox', 'XML file to import'],
@@ -128,16 +142,16 @@ export const TEXT = {
     cover: 'Add missing cover art', gain: 'Write volume levels', gain_sub: "ReplayGain tags. The audio isn't changed.",
     rename: 'Rename files I add', rename_sub: 'To "Artist - Title". Downloads are always renamed.',
     analysis: ['Analysis', ''], sections: 'Sections', section_kinds: { allin1: 'Verse, chorus, break', phrases: '16-bar blocks' },
-    device: 'Runs on', devices: { auto: 'Graphics card if possible', cpu: 'Processor only' },
+    load: 'Speed', loads: { light: 'Keep the PC quick', full: 'As fast as possible' }, device: 'Runs on', devices: { auto: 'Graphics card if possible', cpu: 'Processor only' },
     ai: 'Ask Claude about unclear YouTube titles', ai_sub: 'Only when the title can\'t be matched. Needs Claude Code, logged in.',
-    acoustid: 'Key', lastfm: 'Key', discogs: 'Token',
+    acoustid: 'Key', gemini: 'Key', jamendo: 'Client ID', lastfm: 'Key', discogs: 'Token',
     setup: ["What's installed", 'Anything missing is added by running Setup.bat again.'], get_models: 'Download genre and mood models',
     ready: 'Ready', missing: 'Missing',
     rows: {
       beat_this: 'Beat tracking', essentia: 'Key, genre and mood', mutagen: 'Tag writing', pyrekordbox: 'Rekordbox export',
       acoustid: 'Song fingerprints', rapidfuzz: 'Title matching', 'genre/mood models': 'Genre and mood models',
       ffmpeg: 'Audio decoding', ffprobe: 'File info', fpcalc: 'Fingerprint maker', 'fakeflac-go': 'Fake lossless detector',
-      'yt-dlp': 'YouTube and SoundCloud links', spotdl: 'Spotify links', allin1: 'Song sections', sockseek: 'Soulseek downloader',
+      'yt-dlp': 'YouTube and SoundCloud links', spotdl: 'Spotify links', allin1: 'Song sections', sockseek: 'Soulseek downloader', alt_sources: 'Fallback lossless sources',
     },
   },
 };

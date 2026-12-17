@@ -20,11 +20,22 @@ DEFAULTS: dict = {
         "sockseek_path": "",                 # leave empty to use the one setup installed
         "preferred_formats": ["flac", "wav", "aiff", "mp3"],
         "lossless_only": True,               # never take an MP3, not even as a last resort
+        "link_fallback": True,               # no lossless copy anywhere: take the audio of the link itself and say so
         "min_bitrate": 320,                  # for lossy files, when lossless_only is off
         "length_tolerance": 3,               # seconds
         "max_candidates": 8,                 # how many results to try before giving up
         "search_timeout": 30,
         "prefer_extended": True,             # prefer "Extended Mix"/"Original Mix" over radio edits
+    },
+
+    "sources": {                             # portable fallback lossless downloaders (Qobuz, Tidal, Deezer, Amazon)
+        "enabled": True,
+        "dir": "",                           # empty = ./sources next to config.yaml
+        "order": [],                         # source ids in priority order; empty = all available
+        "services": ["Qobuz", "Tidal", "Deezer", "Amazon Music"],
+        "quality": "cd",                     # cd (16-bit, works on all DJ decks) | hires | best | default
+        "max_candidates": 8,
+        "timeout": 900,
     },
 
     "verify": {
@@ -36,6 +47,7 @@ DEFAULTS: dict = {
     },
 
     "analysis": {
+        "load": "light",                     # light: at most half of the processor, at low priority | full: as fast as it can
         "beats": "beat_this",                # beat_this | allin1
         "sections": "allin1",                # allin1 | phrases
         "phrase_bars": 16,                   # used when sections = phrases
@@ -72,7 +84,10 @@ DEFAULTS: dict = {
         "acoustid_key": "",                  # free: https://acoustid.org/new-application
         "lastfm_key": "",                    # free: https://www.last.fm/api/account/create
         "discogs_token": "",                 # free: https://www.discogs.com/settings/developers
-        "ai_lookup": True,                   # unclear YouTube titles: ask Claude (needs Claude Code, logged in)
+        "jamendo_id": "",                    # free: https://devportal.jamendo.com (lossless files artists give away)
+        "ai_lookup": True,                   # unclear titles: ask Gemini (needs a key) or Claude (needs Claude Code, logged in)
+        "gemini_key": "",                    # free: https://aistudio.google.com/apikey
+        "gemini_model": "gemini-3.8-flash",
         "ai_model": "haiku",
         "user_agent": "DJTrackTool/0.1 ( https://github.com/ )",
     },

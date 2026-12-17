@@ -10,11 +10,14 @@ from __future__ import annotations
 
 import atexit
 import json
+import multiprocessing
 import os
 import signal
 import subprocess
 import threading
+from concurrent.futures import ProcessPoolExecutor
 from functools import lru_cache
+from importlib.util import find_spec
 from pathlib import Path
 
 import numpy as np
@@ -34,7 +37,7 @@ os.environ.setdefault("OMP_WAIT_POLICY", "PASSIVE")       # waiting threads slee
 def _beat_this_model(device: str):
     import torch
     from beat_this.inference import Audio2Beats
-    torch.set_num_threads(min(8, os.cpu_count() or 8))   # more doesn't help it and slows the steps running next to it
+    torch.set_num_threads(min(8, len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else os.cpu_count() or 8))   # more doesn't help it and slows the steps running next to it
     return Audio2Beats(checkpoint_path="final0", device=device, dbn=False)
 
 
@@ -123,13 +126,46 @@ atexit.register(sections.close)
 # ------------------------------------------------------------------- key ---
 
 def has_essentia() -> bool:
-    try:
-        import essentia
-        essentia.log.infoActive = False
-        import essentia.standard  # noqa: F401
-        return True
-    except Exception:  # noqa: BLE001
-        return False
+    return find_spec("essentia") is not None             # importing it here would keep 1 GB for as long as the app is open
+
+
+class Listener:
+    """Essentia and its models in a process of their own: kept between songs, gone (with their memory) after the last one."""
+
+    def __init__(self) -> None:
+        self._pool: ProcessPoolExecutor | None = None
+        self._lock = threading.Lock()
+
+    def submit(self, fn, *args):
+        with self._lock:
+            if self._pool is None or self._pool._broken:         # a crashed helper is started again for the next song
+                self._pool = ProcessPoolExecutor(1, mp_context=multiprocessing.get_context("spawn"), initializer=_quiet)
+            return self._pool.submit(fn, *args)
+
+    def close(self) -> None:
+        with self._lock:
+            pool, self._pool = self._pool, None
+        if pool:
+            workers = list((pool._processes or {}).values())
+            pool.shutdown(wait=False, cancel_futures=True)
+            for p in workers:
+                p.kill()
+
+
+def _quiet() -> None:
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
+    import essentia
+    essentia.log.infoActive = False
+
+
+listener = Listener()
+atexit.register(listener.close)
+
+
+def keys_of(wav: Path, spans: list[tuple[float, float]], profile: str) -> list[tuple[str, float]]:
+    """Key of the whole song, then of every span (seconds)."""
+    audio = load_mono(wav, 44100)
+    return [key_of(audio, profile), *(key_of(audio[int(a * 44100):int(b * 44100)], profile) for a, b in spans)]
 
 
 def load_mono(path: Path, sr: int):

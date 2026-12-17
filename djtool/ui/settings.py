@@ -8,18 +8,22 @@ from ruamel.yaml import YAML
 
 from .. import config as C
 
-SECRET = {"soulseek.password", "databases.acoustid_key", "databases.lastfm_key", "databases.discogs_token"}
+SECRET = {"soulseek.password", "databases.acoustid_key", "databases.lastfm_key", "databases.discogs_token", "databases.gemini_key", "databases.jamendo_id"}
 CHOICES = {
     "tags.key_notation": ["camelot", "openkey", "musical"],
     "analysis.sections": ["allin1", "phrases"],
     "analysis.device": ["auto", "cpu"],
+    "analysis.load": ["light", "full"],
+    "sources.quality": ["cd", "hires", "best", "default"],
 }
 # every setting the page may change, with its type
 FIELDS: dict[str, type] = {
     "music_dir": str,
     "soulseek.username": str, "soulseek.password": str,
     "soulseek.prefer_extended": bool, "soulseek.lossless_only": bool, "soulseek.min_bitrate": int,
+    "sources.enabled": bool, "sources.dir": str, "sources.quality": str,
     "databases.acoustid_key": str, "databases.lastfm_key": str, "databases.discogs_token": str,
+    "databases.gemini_key": str, "databases.jamendo_id": str, "soulseek.link_fallback": bool, "analysis.load": str,
     "databases.ai_lookup": bool,
     "tags.key_notation": str, "tags.write_replaygain": bool, "tags.cover_art": bool,
     "analysis.sections": str, "analysis.device": str,

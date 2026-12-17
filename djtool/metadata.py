@@ -63,7 +63,7 @@ def from_filename(path: Path) -> tuple[str, str]:
 
 
 def build(existing: dict, ref_artist: str, ref_title: str, db: dict, path: Path,
-          mix_hint: str = "", trust_db: bool = False) -> dict:
+          mix_hint: str = "", trust_db: bool = False, facts: dict | None = None) -> dict:
     """Pick the best value for each field. `existing` = current tags (lowercase keys).
     For fresh downloads (trust_db) MusicBrainz/link values win over whatever tags
     the uploader left; for your own files, existing tags are kept and only gaps filled."""
@@ -86,15 +86,16 @@ def build(existing: dict, ref_artist: str, ref_title: str, db: dict, path: Path,
     if not mix:                                   # the actual file name often says which version it is
         _, mix, remixer = split_mix(ft)
     title = f"{base} ({mix})" if mix else base
+    facts = facts or {}                           # what the link's own page says about the release
     own = {} if trust_db else existing            # your own files keep what they have, only gaps are filled
-    date = first(own.get("date"), own.get("year"), on.get("date"), rel.get("date"), str(dc.get("year") or ""), existing.get("date"), existing.get("year"))
+    date = first(own.get("date"), own.get("year"), facts.get("date"), on.get("date"), rel.get("date"), str(dc.get("year") or ""), existing.get("date"), existing.get("year"))
     out = {
         "artist": tidy(artist), "title": title, "mix": mix,
         "remixer": first(remixer, existing.get("remixer"), existing.get("mixartist")),
-        "album": first(own.get("album"), on.get("album"), rel.get("title"), dc.get("title"),
+        "album": first(own.get("album"), facts.get("album"), on.get("album"), rel.get("title"), dc.get("title"),
                        existing.get("album")),
         "date": date[:10], "year": date[:4],
-        "label": first(own.get("label"), own.get("publisher"), own.get("organization"), on.get("label"), rel.get("label"), dc.get("label"), existing.get("label"),
+        "label": first(own.get("label"), own.get("publisher"), own.get("organization"), facts.get("label"), on.get("label"), rel.get("label"), dc.get("label"), existing.get("label"),
                        existing.get("publisher"), existing.get("organization")),
         "catalog": first(own.get("catalognumber"), rel.get("catno"), dc.get("catno"), existing.get("catalognumber")),
         "isrc": first(existing.get("isrc"), on.get("isrc"), (mb.get("isrcs") or [""])[0]),

@@ -25,6 +25,8 @@ CHANGE_LAST = 10.0                # and in the final choice
 NEED, NEED_TRIPLET = 16.0, 36.0   # how much better a different tempo must fit; 3:2 and 4:3 are easily imagined
 NEED_SHIFT = 30.0                 # the same for a new offset with the same tempo, unless one of these two moved:
 MOVED_HALF, MOVED_BAR = 0.4, 0.3  # the beat by half a beat, or the first beat of the bar (0..1, see _moved)
+CLEAR, CLEAR_MOVE = 0.6, 0.8      # how sure the tracker has to be of the beat on both sides, so that breaks don't count
+MOVE_MS, MOVE_PART = 8, 60        # a move has to be heard (ms), and to last (cells)
 MAX_GRIDS = 700
 
 
@@ -354,12 +356,14 @@ def _counted(grid, a: float, b: float, beat: np.ndarray, down: np.ndarray) -> tu
     return out[0], out[1]
 
 
-def _moved(grid, a: float, at: float, b: float, beat: np.ndarray, down: np.ndarray, reach: float = 16.0) -> tuple[float, float]:
-    """How clearly the beat moves by half a beat at a time, and how clearly the first beat of the bar moves (0..1)."""
+def _moved(grid, a: float, at: float, b: float, beat: np.ndarray, down: np.ndarray, reach: float = 16.0) -> tuple[float, float, float]:
+    """How clearly the beat moves by half a beat at a time, how clearly the first beat of the bar moves, and how clear the
+    beat is on the less clear side (0..1)."""
     (b1, d1), (b2, d2) = (_counted(grid, x, y, beat, down) for x, y in ((max(a, at - reach), at - 0.5), (at + 0.5, min(b, at + reach))))
     s1, s2 = b1[::2].mean() - b1[1::2].mean(), b2[::2].mean() - b2[1::2].mean()
     i, j = int(np.argmax(d1)), int(np.argmax(d2))
-    return (min(abs(s1), abs(s2)) if s1 * s2 < 0 else 0.0), float(min(d1[i] - d1[j], d2[j] - d2[i]))
+    return (min(abs(s1), abs(s2)) if s1 * s2 < 0 else 0.0), float(min(d1[i] - d1[j], d2[j] - d2[i])), \
+        float(min(max(x[::2].mean(), x[1::2].mean()) for x in (b1, b2)))
 
 
 def _same_offset(grids, table, runs, beat, down):
@@ -373,9 +377,15 @@ def _same_offset(grids, table, runs, beat, down):
             near = np.flatnonzero([apart(g[1], grids[k][1]) <= 0.006 for g in grids])
             total = table[near, x:y].sum(1)
             lost = float(table[k, x:e].sum() + table[l, s:y].sum() - total.max())
-            half, bar = _moved(grids[int(near[int(np.argmax(total))])], x * CELL, s * CELL, y * CELL, beat, down)
-            if half >= MOVED_HALF or bar >= MOVED_BAR:
+            at = s * CELL
+            half, bar, clear = _moved(grids[int(near[int(np.argmax(total))])], x * CELL, at, y * CELL, beat, down)
+            half_beat = min(grids[k][1], grids[l][1]) / 2
+            off = abs((at - grids[k][0]) % half_beat - (at - grids[l][0]) % half_beat)
+            off = min(off, half_beat - off) * 1000
+            if clear >= CLEAR_MOVE and off >= MOVE_MS and min(e - x, y - s) >= MOVE_PART and (half >= MOVED_HALF or bar >= MOVED_BAR):
                 continue
+            if clear < CLEAR:
+                lost *= 0.4                              # a quiet part says little about where the beat is
             if best is None or lost < best[0]:
                 best = lost, i, [int(near[int(np.argmax(total))]), x, y]
         if best is None or best[0] >= NEED_SHIFT:

@@ -10,7 +10,7 @@ import time
 from pathlib import Path
 
 from .. import backends, config as C
-from ..util import Cancelled, check_cancelled, file_id, iter_audio, log, on_progress, progress, read_json, write_json
+from ..util import gentle, give_back, Cancelled, check_cancelled, file_id, iter_audio, log, on_progress, progress, read_json, write_json
 from . import library
 
 ANALYZE = ["sections", "beats", "key", "genre", "loudness", "metadata", "export"]
@@ -33,16 +33,21 @@ class Job:
         self.tracks: list[str] = []              # ids of tracks this job produced
         self.checks: list[dict] = []
         self.links: list[dict] = []              # shops, when a song can only be bought
+        self.warnings: list[dict] = []           # downloads to look at: {song, text, url, shops, failed}
         self.created, self.started, self.finished = time.time(), 0.0, 0.0
         self.cancel = threading.Event()
 
     def to_dict(self) -> dict:
         d = {k: getattr(self, k) for k in ("id", "kind", "title", "state", "stage", "detail", "error", "note",
-                                           "file", "eta", "index", "total", "checks", "links", "created", "started", "finished")}
+                                           "file", "eta", "index", "total", "checks", "links", "warnings", "created", "started", "finished")}
         d["stages"] = STAGES[self.kind]
         d["tracks"] = self.tracks if len(self.tracks) == 1 else []      # thousands of ids would be sent on every step
         d["last_line"] = self.lines[-1] if self.lines else ""
         return d
+
+
+class _Later(Exception):
+    """The job stops here and goes back into the queue."""
 
 
 class _JobLog(logging.Handler):
@@ -66,7 +71,7 @@ class Runner:
         self.jobs: dict[int, Job] = {}
         self.current: Job | None = None
         self._ids = itertools.count(1)
-        self._queue: queue.Queue[Job] = queue.Queue()
+        self._queue: queue.PriorityQueue = queue.PriorityQueue()      # (rank, id, job): downloads go first
         self._listeners: set[queue.Queue] = set()
         self._lock = threading.Lock()
         self.files = threading.RLock()           # held while a music file is changed, so an edit and a job never do it at once
@@ -132,7 +137,7 @@ class Runner:
                 del self.jobs[old]
         self._remember()
         self._changed(job)
-        self._queue.put(job)
+        self._put(job)
         return job
 
     def update_libraries(self, paths: list[str]) -> None:
@@ -171,6 +176,13 @@ class Runner:
         while self.current is not None and time.monotonic() < end:
             time.sleep(0.05)
 
+    def _put(self, job: Job) -> None:
+        self._queue.put((job.kind != "get", job.id, job))
+
+    def _download_waits(self) -> bool:
+        with self._lock:
+            return any(j.kind == "get" and j.state == "queued" for j in self.jobs.values())
+
     @property
     def busy(self) -> bool:
         return self.current is not None or not self._queue.empty()
@@ -178,7 +190,7 @@ class Runner:
     # --- work -------------------------------------------------------------
     def _loop(self) -> None:
         while True:
-            job = self._queue.get()
+            job = self._queue.get()[2]
             if self.closing:
                 return
             if job.cancel.is_set():
@@ -187,6 +199,7 @@ class Runner:
             if self.closing:                     # closed at this very moment
                 job.cancel.set()
             job.state, job.started = "running", time.time()
+            gentle(C.load(self.config_path)["analysis"]["load"] != "full")
             self._changed(job)
 
             def step(stage, detail="", job=job):
@@ -197,6 +210,8 @@ class Runner:
             try:
                 getattr(self, f"_do_{job.kind}")(job, C.load(self.config_path))
                 job.state = "failed" if job.error else "done"
+            except _Later:
+                job.state = "queued"
             except Cancelled:
                 job.state = "cancelled"
             except Exception as e:  # noqa: BLE001
@@ -207,13 +222,18 @@ class Runner:
                 try:
                     if self._queue.empty() or self.closing:      # with more jobs waiting, the last one writes them all
                         self._write_libraries()
-                        backends.sections.close()        # gives the graphics card its memory back
+                        backends.sections.close()        # gives the graphics card and the PC their memory back
+                        backends.listener.close()
+                        give_back()
                     library.save(C.load(self.config_path))
                 except Exception as e:  # noqa: BLE001
                     job.state, job.error = "failed", str(e)
                     log.error("Writing the DJ library files failed: %s", e)
                 on_progress(None)
-                job.finished = time.time()
+                if job.state == "queued":                # goes on after the download
+                    self._put(job)
+                else:
+                    job.finished = time.time()
                 self.current = None
                 self._remember()
                 self._changed(job)
@@ -247,19 +267,49 @@ class Runner:
         self.publish({"type": "track", "track": row})
 
     def _do_get(self, job: Job, cfg) -> None:
+        """One link, or the songs chosen from a playlist. In a playlist one song that fails never stops the others."""
         from ..analysis import load_stored
-        from ..pipeline import NotLossless, get
-        try:
-            path = get(job.args["query"], cfg)
-        except NotLossless as e:
-            job.error, job.links = f"{e} You can buy it at the shops in Activity.", e.shops
+        from ..pipeline import NotLossless, fetch
+        songs = job.args.get("songs") or [{"url": job.args["query"]}]
+        many, begin, ready, lossless = "songs" in job.args, time.monotonic(), 0, 0
+        job.warnings, first = list(job.args.get("warnings", [])), job.args.get("done", 0)
+        job.total = len(songs)
+        for i, song in enumerate(songs[first:], first + 1):
+            check_cancelled()
+            name = " - ".join(x for x in (song.get("artist"), song.get("title")) if x) or song["url"]
+            job.index, job.file = i, name if many else ""
+            job.eta = int((time.monotonic() - begin) / (i - first - 1) * (len(songs) - i + 1)) if i > first + 1 else 0
+            self._changed(job)
+            warn, shops, failed = [], [], False
+            try:
+                got = fetch(song["url"], cfg)
+                a = load_stored(cfg, got.path)
+                self._finish_track(job, a, cfg)
+                name = f"{a.artist} - {a.title}" if a.artist else a.title
+                warn, shops, ready, lossless = got.warnings, got.shops, ready + 1, lossless + got.lossless
+            except NotLossless as e:
+                warn, shops, failed = [str(e)], e.shops, True
+            except Exception as e:  # noqa: BLE001
+                log.error("Failed: %s: %s", name, e)
+                warn, failed = [f"Not downloaded: {e}"], True
+            if warn:
+                url = song["url"] if song["url"].startswith("http") else ""
+                job.warnings.append({"song": name, "text": " ".join(warn), "url": url, "shops": shops, "failed": failed})
+            job.args.update(done=i, warnings=job.warnings)       # a closed app goes on with the next song
+            if many:
+                self._remember()
+            else:
+                job.title = name
+            if len(self._unwritten) >= LIBRARY_EVERY:
+                self._write_libraries()
+        lost = sum(w["failed"] for w in job.warnings)
+        if not many:
+            job.error, job.note = (job.warnings[0]["text"], "") if lost else ("", job.warnings[0]["text"] if job.warnings else "")
             return
-        a = load_stored(cfg, path) if path else None
-        if not a:
-            job.error = "No copy passed the checks. Open the log to see why each one was rejected."
-            return
-        self._finish_track(job, a, cfg)
-        job.title = f"{a.artist} - {a.title}" if a.artist else a.title
+        job.note = f"{ready:,} of {len(songs) - first:,} downloaded, {lossless:,} of them lossless." + (
+            f" {len(job.warnings):,} to look at." if job.warnings else "")
+        if lost and lost == len(songs):
+            job.error = "None of the songs could be downloaded."
 
     def _do_analyze(self, job: Job, cfg) -> None:
         from ..analysis import analyze
@@ -277,6 +327,9 @@ class Runner:
         job.total, begin, failed = len(todo), time.monotonic(), []
         for i, f in enumerate(todo, 1):
             check_cancelled()
+            if i > 1 and self._download_waits():         # a long analysis makes room for a download between two songs
+                job.args["paths"] = [str(p) for p in todo[i - 1:]]
+                raise _Later
             job.index, job.file, job.path = i, f.name, str(f)
             job.eta = int((time.monotonic() - begin) / (i - 1) * (len(todo) - i + 1)) if i > 1 else 0
             self._changed(job)
